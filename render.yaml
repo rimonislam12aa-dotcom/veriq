@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: veriq-backend
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: ALLOWED_ORIGIN
+        sync: false
+      - key: ENABLE_GEMINI_GROUNDING
+        value: 'false'
+      - key: NCBI_API_KEY
+        sync: false
+      - key: NCBI_CONTACT_EMAIL
+        sync: false

@@ -1,0 +1,37 @@
+name: VERIQ CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: TypeScript type check
+        run: npm run lint
+
+      - name: Run unit & security tests
+        run: npx tsx --test tests/searchQuality.test.ts tests/phase2bSecurity.test.ts
+
+      - name: Verify root production build
+        run: npm run build
+
+      - name: Verify subpath production build
+        env:
+          VITE_BASE_PATH: /veriq/
+        run: npm run build
