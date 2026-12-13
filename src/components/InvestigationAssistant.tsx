@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { ExternalLink, MessageSquare, Send } from 'lucide-react';
 import { TRANSLATIONS } from '../i18n/translations';
-import { apiUrl } from '../utils/api';
+import { apiUrl, parseJsonResponse } from '../utils/api';
 import type { AssistantMessage, InvestigationReport, Language } from '../types/veriq';
 
 interface InvestigationAssistantProps {
@@ -50,12 +50,7 @@ export const InvestigationAssistant: React.FC<InvestigationAssistantProps> = ({
         }),
       });
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.message || 'Assistant request failed.');
-      }
-
-      const assistantReply = data as AssistantMessage;
+      const assistantReply = await parseJsonResponse<AssistantMessage>(res, uiLanguage);
       setMessages((prev) => [...prev, assistantReply]);
       if (assistantReply.sourceIdsCited && assistantReply.sourceIdsCited.length > 0) {
         onHighlightSources(assistantReply.sourceIdsCited);

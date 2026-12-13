@@ -24,6 +24,7 @@ import {
 } from '../server/security.js';
 import type { GroundedSearchBundle } from '../server/search.js';
 import type { VerifiedSource } from '../src/types/veriq.js';
+import { ApiClientError, parseJsonResponse } from '../src/utils/api.js';
 
 test('Intelligent institutional routing selects PubMed for health, World Bank for economy, and BD Gov for SREDA/BD', () => {
   const healthProfile = buildQueryProfile(
@@ -208,4 +209,45 @@ test('Security & Error Handling: missing env vars, auth failures, quota flags, s
   cache.set('k3', 'v3'); // Evicts k1 via LRU
   assert.equal(cache.get('k1'), null);
   assert.equal(cache.get('k3'), 'v3');
+
+  // Redacts NCBI query parameters if ever present in an unexpected exception message
+  const ncbiErr = classifyGeminiError(
+    new Error('Request failed: https://eutils.ncbi.nlm.nih.gov/esearch.fcgi?api_key=dummy_ncbi_123&email=maintainer@example.org'),
+    'en'
+  );
+  assert.doesNotMatch(ncbiErr.message, /dummy_ncbi_123/);
+  assert.doesNotMatch(ncbiErr.message, /maintainer@example\.org/);
+});
+
+test('Frontend API parser handles Vercel 404 text and HTML 502 responses cleanly without JSON SyntaxError', async () => {
+  const vercelNotFoundRes = new Response('The page could not be found\n\nNOT_FOUND', {
+    status: 404,
+    headers: { 'content-type': 'text/plain; charset=utf-8' },
+  });
+  await assert.rejects(
+    () => parseJsonResponse(vercelNotFoundRes, 'en'),
+    (err: unknown) =>
+      err instanceof ApiClientError &&
+      err.code === 'BACKEND_UNREACHABLE' &&
+      /VITE_API_BASE_URL/i.test(err.message)
+  );
+
+  const htmlGatewayRes = new Response('<!doctype html><html><body>502 Bad Gateway</body></html>', {
+    status: 502,
+    headers: { 'content-type': 'text/html' },
+  });
+  await assert.rejects(
+    () => parseJsonResponse(htmlGatewayRes, 'bn'),
+    (err: unknown) =>
+      err instanceof ApiClientError &&
+      err.code === 'INVALID_API_RESPONSE' &&
+      /JSON-এর বদলে/.test(err.message)
+  );
+
+  const validJsonRes = new Response(JSON.stringify({ ok: true }), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+  const parsed = await parseJsonResponse<{ ok: boolean }>(validJsonRes, 'en');
+  assert.equal(parsed.ok, true);
 });

@@ -250,7 +250,7 @@ export async function generateContentWithRetry(
 function redactSensitiveText(text: string): string {
   return text
     .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_KEY]')
-    .replace(/(?:api[_-]?key|key|token)=[^&\s"']+/gi, '[REDACTED_PARAM]')
+    .replace(/(?:api[_-]?key|key|token|email)=[^&\s"']+/gi, '[REDACTED_PARAM]')
     .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
     .replace(/(?:\/app\/applet\/|\/Users\/[^\s:]+|C:\\[^\s:]+)/g, '[INTERNAL_PATH]');
 }

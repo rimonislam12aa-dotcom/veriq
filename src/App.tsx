@@ -6,7 +6,7 @@ import { MethodologyView } from './components/MethodologyView';
 import { SearchResultsView } from './components/SearchResultsView';
 import { SearchWorkspace } from './components/SearchWorkspace';
 import { TRANSLATIONS } from './i18n/translations';
-import { apiUrl } from './utils/api';
+import { apiUrl, parseJsonResponse } from './utils/api';
 import {
   clearAllHistory,
   decodeShareableReportFromHash,
@@ -46,8 +46,14 @@ export default function App() {
   useEffect(() => {
     // Load backend search configuration health
     fetch(apiUrl('/api/health'))
-      .then((res) => res.json())
-      .then((data: HealthStatus) => setHealth(data))
+      .then(async (res) => {
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (!res.ok || !ct.includes('application/json')) return null;
+        return (await res.json()) as HealthStatus;
+      })
+      .then((data) => {
+        if (data) setHealth(data);
+      })
       .catch(() => {
         // Ignore transient health fetch error
       });
@@ -82,15 +88,7 @@ export default function App() {
         body: JSON.stringify({ query: targetQuery, uiLanguage }),
       });
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw {
-          code: data.code || 'INVESTIGATION_ERROR',
-          message: data.message || 'Unable to complete investigation.',
-        };
-      }
-
-      const report = data as InvestigationReport;
+      const report = await parseJsonResponse<InvestigationReport>(res, uiLanguage);
       setActiveReport(report);
       setHistory(saveInvestigationToHistory(report));
       setActiveView('report');
@@ -126,15 +124,7 @@ export default function App() {
         body: JSON.stringify({ query: targetQuery, uiLanguage }),
       });
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw {
-          code: data.code || 'SEARCH_ERROR',
-          message: data.message || 'Unable to complete web search.',
-        };
-      }
-
-      const result = data as WebSearchResponse;
+      const result = await parseJsonResponse<WebSearchResponse>(res, uiLanguage);
       setActiveSearchResult(result);
       setHistory(saveSearchToHistory(result));
       setActiveView('search');

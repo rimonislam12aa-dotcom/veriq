@@ -46,7 +46,7 @@ const USER_AGENT = 'VERIQ-Evidence-Platform/1.0';
 // Cache slow-changing institutional API responses (World Bank Indicators, WDS, PubMed, DOAJ)
 const institutionalCache = new SmartTtlCache<InstitutionalFetchResult>(120, 45 * 60 * 1000);
 
-// Respect NCBI E-utilities rate limit: max 3 req/s without key (~380ms spacing), 10 req/s with NCBI_API_KEY (~120ms spacing)
+// Respect NCBI E-utilities public rate limit without key: max 3 req/s (~380ms spacing)
 class PacedQueue {
   private chain: Promise<void> = Promise.resolve();
   private lastDoneAt = 0;
@@ -458,21 +458,19 @@ export async function fetchWorldBankIndicator(
 /**
  * 2. PubMed / NCBI E-utilities (ESearch + batched EFetch XML)
  * Docs: https://www.ncbi.nlm.nih.gov/books/NBK25497/
- * Rate limit: <= 3 req/s without key; <= 10 req/s with optional NCBI_API_KEY
+ * Rate limit: <= 3 req/s (public keyless mode)
  */
 export async function fetchPubMedArticles(query: string): Promise<InstitutionalFetchResult> {
   const cacheKey = `pubmed:${query.toLowerCase()}`;
   const cached = institutionalCache.get(cacheKey);
   if (cached) return cached;
 
-  const apiKey = process.env.NCBI_API_KEY?.trim();
   const contactEmail = process.env.NCBI_CONTACT_EMAIL?.trim();
-  const minGapMs = apiKey ? 120 : 380;
+  const minGapMs = 380;
 
   const extraParams = [
     'tool=VERIQ',
     contactEmail ? `email=${encodeURIComponent(contactEmail)}` : '',
-    apiKey ? `api_key=${encodeURIComponent(apiKey)}` : '',
   ]
     .filter(Boolean)
     .join('&');

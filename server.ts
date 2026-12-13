@@ -182,6 +182,25 @@ async function startServer() {
     }
   });
 
+  // Guarantee unknown /api/* routes always return JSON instead of falling through to SPA HTML
+  app.use('/api', (_req, res) => {
+    res.status(404).json({
+      code: 'API_NOT_FOUND',
+      message: 'The requested API endpoint does not exist.',
+    });
+  });
+
+  // Guarantee body-parser or unexpected /api middleware errors always emit JSON
+  app.use('/api', (err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    const rawStatus = (err as { status?: unknown })?.status;
+    const status = typeof rawStatus === 'number' && rawStatus >= 400 && rawStatus < 600 ? rawStatus : 400;
+    const formatted = classifyGeminiError(err, 'en');
+    res.status(status).json({
+      code: status === 400 ? 'INVALID_JSON_BODY' : formatted.code,
+      message: status === 400 ? 'Invalid JSON request payload.' : formatted.message,
+    });
+  });
+
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
     const vite = await createViteServer({

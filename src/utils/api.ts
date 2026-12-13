@@ -1,12 +1,90 @@
-const RAW_API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim() ?? '';
+import type { Language } from '../types/veriq';
+
+const RAW_API_BASE =
+  (typeof import.meta !== 'undefined' && import.meta.env
+    ? (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim()
+    : '') ?? '';
 const API_BASE = RAW_API_BASE.replace(/\/+$/, '');
 
 /**
  * Resolves backend API URLs cleanly:
  * - Same-origin relative path (`/api/...`) by default in unified deployments.
- * - Optional public `VITE_API_BASE_URL` origin when static frontend is hosted separately (e.g. GitHub Pages).
+ * - Optional public `VITE_API_BASE_URL` origin when static frontend is hosted separately (e.g. GitHub Pages / Vercel).
  */
 export function apiUrl(path: string): string {
   const normalized = path.startsWith('/') ? path : `/${path}`;
   return `${API_BASE}${normalized}`;
+}
+
+export class ApiClientError extends Error {
+  code: string;
+  status: number;
+
+  constructor(code: string, message: string, status = 500) {
+    super(message);
+    this.name = 'ApiClientError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+/**
+ * Safely parses backend API responses without crashing on HTML/plain-text error pages
+ * (for example, when a static frontend host returns a 404/502 page for `/api/*`).
+ */
+export async function parseJsonResponse<T>(
+  res: Pick<Response, 'ok' | 'status' | 'headers' | 'text'>,
+  uiLanguage: Language = 'bn'
+): Promise<T> {
+  const rawText = await res.text();
+  const trimmed = rawText.trim();
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const looksLikeJson =
+    contentType.includes('application/json') ||
+    trimmed.startsWith('{') ||
+    trimmed.startsWith('[');
+
+  if (looksLikeJson && trimmed.length > 0) {
+    try {
+      const parsed = JSON.parse(trimmed) as { code?: string; message?: string } & T;
+      if (!res.ok) {
+        throw new ApiClientError(
+          parsed?.code || 'API_ERROR',
+          parsed?.message ||
+            (uiLanguage === 'bn'
+              ? `সার্ভার থেকে ত্রুটি উত্তর এসেছে (HTTP ${res.status})।`
+              : `Server returned an error response (HTTP ${res.status}).`),
+          res.status
+        );
+      }
+      return parsed;
+    } catch (err) {
+      if (err instanceof ApiClientError) {
+        throw err;
+      }
+      // Fall through to structured non-JSON handler if body was truncated/invalid JSON
+    }
+  }
+
+  const isMissingRoute =
+    res.status === 404 ||
+    /the page could not be found|not_found|cannot (get|post)\s+\/api/i.test(trimmed);
+
+  if (isMissingRoute) {
+    throw new ApiClientError(
+      'BACKEND_UNREACHABLE',
+      uiLanguage === 'bn'
+        ? 'সার্চ ব্যাকএন্ড এন্ডপয়েন্ট (/api) পাওয়া যায়নি। Vercel বা GitHub Pages-এর মতো আলাদা ফ্রন্টএন্ড হোস্টিংয়ে VITE_API_BASE_URL-এ আপনার ডিপ্লয় করা Express ব্যাকএন্ড URL সেট করুন।'
+        : 'Search backend endpoint (/api) was not found. If hosting the frontend separately (such as on Vercel or GitHub Pages), configure VITE_API_BASE_URL with your deployed Express backend URL.',
+      res.status || 404
+    );
+  }
+
+  throw new ApiClientError(
+    'INVALID_API_RESPONSE',
+    uiLanguage === 'bn'
+      ? `ব্যাকএন্ড সার্ভার থেকে JSON-এর বদলে অপ্রত্যাশিত উত্তর পাওয়া গেছে (HTTP ${res.status || 502})। অনুগ্রহ করে ব্যাকএন্ড সার্ভার চালু আছে কি না ও VITE_API_BASE_URL সঠিক আছে কি না যাচাই করুন।`
+      : `Received an unexpected non-JSON response from the backend (HTTP ${res.status || 502}). Please verify the Express backend is running and VITE_API_BASE_URL is configured properly.`,
+    res.status || 502
+  );
 }

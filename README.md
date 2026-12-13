@@ -92,7 +92,7 @@ Instead of acting as an ungrounded chatbot, VERIQ separates **live multi-channel
 
 ## Environment Variables
 
-> **Security Rule:** Private credentials (`GEMINI_API_KEY`, `NCBI_API_KEY`, `NCBI_CONTACT_EMAIL`) must **only** be configured on the backend server. Never prefix private keys with `VITE_`.
+> **Security Rule:** Private credentials (`GEMINI_API_KEY`, `NCBI_CONTACT_EMAIL`) must **only** be configured on the backend server. Never prefix private values with `VITE_`.
 
 | Variable | Scope | Required | Default | Description |
 |---|---|---|---|---|
@@ -100,8 +100,7 @@ Instead of acting as an ungrounded chatbot, VERIQ separates **live multi-channel
 | `ALLOWED_ORIGIN` | Backend (Private) | Split hosting | `""` | Comma-separated allowed frontend origins for CORS (e.g. `https://<user>.github.io`). Use scheme + host only, no path |
 | `APP_URL` | Backend (Private) | No | `""` | Public URL of the deployed backend/unified app (also accepted by CORS allowlist) |
 | `ENABLE_GEMINI_GROUNDING` | Backend (Private) | No | `false` | Set `"true"` to enable Gemini Google Search Grounding (off by default to protect free-tier quota) |
-| `NCBI_API_KEY` | Backend (Private) | No | `""` | Optional PubMed E-utilities key (raises limit from 3 to 10 req/s) |
-| `NCBI_CONTACT_EMAIL` | Backend (Private) | No | `""` | Optional maintainer email sent server-side to NCBI E-utilities |
+| `NCBI_CONTACT_EMAIL` | Backend (Private) | No | `""` | Optional maintainer email sent server-side to NCBI E-utilities (PubMed works publicly without a key at <= 3 req/s) |
 | `PORT` | Backend (Server) | No | `3000` | HTTP listen port |
 | `NODE_ENV` | Backend (Server) | Production | `development` | Set `"production"` to serve prebuilt `dist/` assets |
 | `VITE_API_BASE_URL` | Frontend (Public) | Split hosting | `""` | Public backend origin URL baked into static frontend (e.g. `https://veriq-api.onrender.com`). Leave empty for unified hosting |

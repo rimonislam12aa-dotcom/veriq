@@ -15,7 +15,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { TRANSLATIONS } from '../i18n/translations';
-import { apiUrl } from '../utils/api';
+import { apiUrl, parseJsonResponse } from '../utils/api';
 import { encodeShareableReport, formatReportAsMarkdown } from '../utils/storage';
 import { EvidenceMapView } from './EvidenceMapView';
 import { InvestigationAssistant } from './InvestigationAssistant';
@@ -125,11 +125,8 @@ export const InvestigationReportView: React.FC<InvestigationReportViewProps> = (
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ report, targetLanguage: targetLang, uiLanguage }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.message || 'Translation failed');
-      }
-      onReportUpdated(data as InvestigationReport);
+      const translated = await parseJsonResponse<InvestigationReport>(res, uiLanguage);
+      onReportUpdated(translated);
     } catch (err) {
       setTranslateError(err instanceof Error ? err.message : 'Translation failed');
     } finally {

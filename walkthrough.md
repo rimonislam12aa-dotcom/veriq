@@ -14,7 +14,7 @@
 ### Safeguards Verified
 | Area | File | How It's Protected |
 |---|---|---|
-| API Keys & Secrets | `server/gemini.ts`, `server/institutionalSources.ts`, `.env.example` | `GEMINI_API_KEY` and optional `NCBI_API_KEY` are read exclusively on the server via `process.env`; never prefixed with `VITE_` or returned to browsers. |
+| API Keys & Secrets | `server/gemini.ts`, `.env.example` | `GEMINI_API_KEY` is read exclusively on the server via `process.env`; never prefixed with `VITE_` or returned to browsers. PubMed uses public keyless E-utilities. |
 | Client Bundle & Source Maps | `dist/assets/` | Verified zero secrets, zero source maps (`.map`), and zero personal identifiers in production Vite build output. |
 | Arbitrary URL Fetching | `server/search.ts`, `server/institutionalSources.ts`, `server/searchQuality.ts` | Backend fetches only verified public API/RSS allowlisted endpoints and never crawls arbitrary URLs from search payloads. |
 | Input Validation | `server.ts` | Query length (`1..1000` chars), language enum (`bn`/`en`), assistant history bounds, and report object structure are strictly validated before execution. |
