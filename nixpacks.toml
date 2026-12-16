@@ -1,3 +1,5 @@
+providers = ["node", "python"]
+
 [phases.setup]
 nixPkgs = ["nodejs_22", "npm", "python311"]
 
