@@ -1,17 +1,14 @@
-providers = ["node", "python"]
+providers = ["node"]
 
 [variables]
 NODE_VERSION = "22"
-PYTHON_VERSION = "3.11"
 
 [phases.setup]
-nixPkgs = ["nodejs_22", "npm", "python311", "python311Packages.pip"]
+nixPkgs = ["nodejs_22", "npm"]
 
 [phases.install]
 cmds = [
-  "npm ci",
-  "python3 -m pip install --upgrade pip",
-  "pip install -r requirements.txt"
+  "npm ci"
 ]
 
 [phases.build]
