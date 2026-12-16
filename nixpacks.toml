@@ -1,0 +1,17 @@
+[phases.setup]
+nixPkgs = ["nodejs_22", "npm", "python311"]
+
+[phases.install]
+cmds = [
+  "npm ci",
+  "python3 -m pip install --upgrade pip",
+  "pip install -r requirements.txt"
+]
+
+[phases.build]
+cmds = [
+  "npm run build"
+]
+
+[start]
+cmd = "node server.ts"
