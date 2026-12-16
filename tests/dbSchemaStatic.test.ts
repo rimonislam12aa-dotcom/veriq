@@ -252,7 +252,7 @@ test('GitHub Actions workflows, .gitignore, and PG16 verification script enforce
   assert.match(pgWorkflow, /scram-sha-256/);
   assert.match(pgWorkflow, /::add-mask::/);
   assert.match(pgWorkflow, /if:\s*always\(\)/);
-  assert.match(pgWorkflow, /pip install -r requirements\.txt/);
+  assert.match(pgWorkflow, /pip install psycopg\[binary\] psycopg-pool/);
   assert.match(pgWorkflow, /postgresql-client-16/);
   assert.match(pgWorkflow, /pg_isready/);
   assert.match(pgWorkflow, /-c ssl=on/);

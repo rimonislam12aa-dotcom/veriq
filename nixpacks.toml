@@ -8,7 +8,7 @@ nixPkgs = ["nodejs_22", "npm"]
 
 [phases.install]
 cmds = [
-  "npm ci"
+  "npm install"
 ]
 
 [phases.build]
