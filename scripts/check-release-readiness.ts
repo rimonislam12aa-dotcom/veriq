@@ -84,7 +84,6 @@ export function runReleaseReadinessChecks(options?: { rootDir?: string; requireD
     'db/roles/002_provision_roles.sql',
     'db/roles/003_phase2_admin_roles.sql',
     'db/roles/provision_all_roles.sql',
-    'requirements.txt',
     'scripts/hash-pg-scram.ts',
     'scripts/verify-pg16.sh',
     'scripts/check-release-readiness.ts',

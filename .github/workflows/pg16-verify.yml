@@ -42,7 +42,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           python3 -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install psycopg[binary] psycopg-pool
 
       - name: Ensure PostgreSQL 16 client utilities (psql, pg_dump, pg_restore, pg_isready)
         run: |

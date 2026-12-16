@@ -152,7 +152,7 @@ if [ "$VERIFY_MODE" = "ci" ]; then
 fi
 
 if ! "$PYTHON_BIN" -c "import psycopg, psycopg_pool" >/dev/null 2>&1; then
-  echo "FAIL: Python packages 'psycopg' and 'psycopg_pool' are required (run: pip install -r requirements.txt)." >&2
+  echo "FAIL: Python packages 'psycopg' and 'psycopg_pool' are required (run: pip install psycopg[binary] psycopg-pool)." >&2
   exit 1
 fi
 if ! npx --no-install tsx --version >/dev/null 2>&1; then
