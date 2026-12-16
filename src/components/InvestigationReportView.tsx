@@ -74,6 +74,13 @@ function getAssessmentDisplay(assessment: AssessmentLabel): {
         iconColor: 'text-red-700',
         Icon: XCircle,
       };
+    default:
+      return {
+        bg: 'bg-[#F2F5F9]',
+        border: 'border-slate-300',
+        iconColor: 'text-slate-600',
+        Icon: HelpCircle,
+      };
   }
 }
 

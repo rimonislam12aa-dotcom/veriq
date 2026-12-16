@@ -81,7 +81,7 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = ({
             {t.searchView.takeawaysHeading}
           </h2>
           <ul className="mt-3 space-y-2.5 text-sm text-slate-700">
-            {result.keyTakeaways.map((point, idx) => (
+            {(result.keyTakeaways ?? []).map((point, idx) => (
               <li key={idx} className="flex items-start gap-2.5 leading-relaxed">
                 <span className="font-mono text-xs text-[#0D8A7E] font-semibold mt-1 tabular-nums">
                   {String(idx + 1).padStart(2, '0')}
@@ -99,13 +99,13 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = ({
           <h2 className="text-lg font-bold text-[#101B33]">{t.searchView.sourcesHeading}</h2>
         </div>
 
-        {result.sources.length === 0 ? (
+        {(result.sources ?? []).length === 0 ? (
           <div className="mt-4 p-6 bg-[#F2F5F9] rounded-lg border border-slate-200 text-sm text-slate-600">
             {t.searchView.noSources}
           </div>
         ) : (
           <div className="mt-4 space-y-4">
-            {result.sources.map((src) => (
+            {(result.sources ?? []).map((src) => (
               <article
                 key={src.id}
                 className="p-5 bg-white rounded-lg border border-slate-200 hover:border-slate-300 transition-colors"
@@ -113,7 +113,9 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = ({
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
                   <span className="font-mono font-semibold text-[#101B33]">{src.id}</span>
                   <span aria-hidden="true">·</span>
-                  <span className="font-medium text-[#0D8A7E]">{t.categories[src.category]}</span>
+                  <span className="font-medium text-[#0D8A7E]">
+                    {t.categories[src.category] ?? src.category}
+                  </span>
                   <span aria-hidden="true">·</span>
                   <span>{src.domain}</span>
                   <span aria-hidden="true">·</span>

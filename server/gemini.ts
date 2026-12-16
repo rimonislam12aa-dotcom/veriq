@@ -4,6 +4,7 @@ import {
   type GenerateContentResponse,
 } from '@google/genai';
 import { geminiRequestQueue } from './cache.js';
+import { redactSensitiveText } from './security.js';
 import type { Language } from '../src/types/veriq.js';
 
 export const GEMINI_INVESTIGATION_MODEL = 'gemini-4-hydrogen';
@@ -51,9 +52,19 @@ export function isRateLimitError(err: unknown): boolean {
   );
 }
 
+export function isTimeoutError(err: unknown): boolean {
+  const msg = getErrorText(err);
+  return (
+    msg.includes('MODEL_REQUEST_TIMEOUT') ||
+    msg.includes('AbortError') ||
+    /aborted|timed out|ETIMEDOUT|timeout/i.test(msg)
+  );
+}
+
 export function isServiceUnavailableError(err: unknown): boolean {
   const msg = getErrorText(err);
   return (
+    isTimeoutError(err) ||
     msg.includes('503') ||
     msg.includes('UNAVAILABLE') ||
     /high demand|overloaded|temporarily unavailable/i.test(msg)
@@ -120,17 +131,40 @@ function stripThinkingConfig(
 async function runSingleAttempt(
   ai: GoogleGenAI,
   params: Omit<GenerateContentParameters, 'model'>,
-  model: string
+  model: string,
+  timeoutMs: number
 ): Promise<GenerateContentResponse> {
-  const config =
+  const baseConfig =
     model === GEMINI_SEARCH_MODEL ? stripThinkingConfig(params.config) : params.config;
-  return geminiRequestQueue.enqueue(() =>
-    ai.models.generateContent({
-      ...params,
-      model,
-      config,
-    })
-  );
+
+  return geminiRequestQueue.enqueue(async () => {
+    const controller = new AbortController();
+    const config: GenerateContentParameters['config'] = {
+      ...(baseConfig ?? {}),
+      abortSignal: controller.signal,
+    };
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error(`MODEL_REQUEST_TIMEOUT:${model}:${timeoutMs}ms`));
+      }, timeoutMs);
+    });
+
+    try {
+      return await Promise.race([
+        ai.models.generateContent({
+          ...params,
+          model,
+          config,
+        }),
+        timeoutPromise,
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  });
 }
 
 function isModelInCooldown(model: string): boolean {
@@ -143,13 +177,13 @@ function isModelInCooldown(model: string): boolean {
   return true;
 }
 
-function markModelCooldown(model: string, err: unknown): void {
+function markModelCooldown(model: string, err: unknown, fallbackMs = 5 * 60 * 1000): void {
   const retrySec = parseRetrySeconds(err);
   // Cap local process cooldown at 10 minutes (or exact retrySec if smaller)
   const cooldownMs =
     retrySec !== null && retrySec > 0
       ? Math.min(retrySec * 1000, 10 * 60 * 1000)
-      : 5 * 60 * 1000;
+      : fallbackMs;
   modelCooldownUntil.set(model, Date.now() + cooldownMs);
 }
 
@@ -170,15 +204,24 @@ export async function generateContentWithRetryMeta(
       ? GEMINI_SEARCH_MODEL
       : GEMINI_INVESTIGATION_MODEL;
 
-  const backoffMs = [1200, 2800, 5500];
+  const primaryTimeoutMs =
+    primaryModel === GEMINI_INVESTIGATION_MODEL ? 12_000 : 18_000;
+  const alternateTimeoutMs =
+    alternateModel === GEMINI_SEARCH_MODEL ? 28_000 : 14_000;
+
   let lastError: unknown;
   let retriesPerformed = 0;
 
-  // Skip primary immediately if already known to be in daily/zero-quota cooldown
+  // Skip primary immediately if already known to be in quota or transient overload cooldown
   if (!isModelInCooldown(primaryModel)) {
-    for (let attempt = 0; attempt <= backoffMs.length; attempt++) {
+    const isInvestigationPrimary = primaryModel === GEMINI_INVESTIGATION_MODEL;
+    const maxAttempts = isInvestigationPrimary ? 3 : 5;
+    const rateBackoffMs = [900, 2000, 3200, 4000];
+    const unavailableBackoffMs = isInvestigationPrimary ? [700] : [900, 1800, 3000, 4200];
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
-        const response = await runSingleAttempt(ai, params, primaryModel);
+        const response = await runSingleAttempt(ai, params, primaryModel, primaryTimeoutMs);
         return {
           response,
           modelUsed: primaryModel,
@@ -190,7 +233,7 @@ export async function generateContentWithRetryMeta(
 
         // Zero quota or daily quota exhausted: do NOT waste time retrying primary
         if (isNonRetryableQuotaError(err)) {
-          markModelCooldown(primaryModel, err);
+          markModelCooldown(primaryModel, err, 5 * 60 * 1000);
           break;
         }
 
@@ -198,24 +241,47 @@ export async function generateContentWithRetryMeta(
           throw err;
         }
 
-        if (attempt < backoffMs.length) {
+        // Timed-out calls indicate stalled upstream capacity: cool primary briefly only if investigation model stalled
+        if (isTimeoutError(err)) {
+          if (isInvestigationPrimary) {
+            markModelCooldown(primaryModel, err, 30_000);
+          }
+          break;
+        }
+
+        // 503 UNAVAILABLE handling: fast fallback for investigation model, resilient quick retries for flash-lite
+        if (isServiceUnavailableError(err) && !isRateLimitError(err)) {
+          if (attempt >= unavailableBackoffMs.length) {
+            if (isInvestigationPrimary) {
+              markModelCooldown(primaryModel, err, 30_000);
+            }
+            break;
+          }
+          retriesPerformed++;
+          const waitMs = unavailableBackoffMs[attempt] + Math.floor(Math.random() * 250);
+          await new Promise((r) => setTimeout(r, waitMs));
+          continue;
+        }
+
+        if (attempt + 1 < maxAttempts) {
           retriesPerformed++;
           const hintedSec = parseRetrySeconds(err);
           const hintedMs = hintedSec !== null ? hintedSec * 1000 : null;
-          const jitter = Math.floor(Math.random() * 350);
-          const waitMs = Math.min(hintedMs ?? backoffMs[attempt], 8000) + jitter;
+          const jitter = Math.floor(Math.random() * 250);
+          const waitMs = Math.min(hintedMs ?? rateBackoffMs[attempt] ?? 2200, 5000) + jitter;
           await new Promise((r) => setTimeout(r, waitMs));
         }
       }
     }
   }
 
-  // Try alternate model (with bounded transient retries if alternate hits 503/RPM, never on 0/daily quota)
+  // Try alternate model (bounded retry on fast 503/RPM; immediate exit on timeout or daily/zero quota)
   if (!isModelInCooldown(alternateModel)) {
-    const altBackoff = [1200, 2500];
+    const altBackoff =
+      alternateModel === GEMINI_SEARCH_MODEL ? [900, 1800, 3000] : [900];
     for (let attempt = 0; attempt <= altBackoff.length; attempt++) {
       try {
-        const response = await runSingleAttempt(ai, params, alternateModel);
+        const response = await runSingleAttempt(ai, params, alternateModel, alternateTimeoutMs);
         return {
           response,
           modelUsed: alternateModel,
@@ -225,10 +291,10 @@ export async function generateContentWithRetryMeta(
       } catch (altErr) {
         lastError = altErr;
         if (isNonRetryableQuotaError(altErr)) {
-          markModelCooldown(alternateModel, altErr);
+          markModelCooldown(alternateModel, altErr, 5 * 60 * 1000);
           throw altErr;
         }
-        if (!isRetryableTransientError(altErr) || attempt === altBackoff.length) {
+        if (isTimeoutError(altErr) || !isRetryableTransientError(altErr) || attempt === altBackoff.length) {
           throw altErr;
         }
         retriesPerformed++;
@@ -245,14 +311,6 @@ export async function generateContentWithRetry(
 ): Promise<GenerateContentResponse> {
   const result = await generateContentWithRetryMeta(params);
   return result.response;
-}
-
-function redactSensitiveText(text: string): string {
-  return text
-    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_KEY]')
-    .replace(/(?:api[_-]?key|key|token|email)=[^&\s"']+/gi, '[REDACTED_PARAM]')
-    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
-    .replace(/(?:\/app\/applet\/|\/Users\/[^\s:]+|C:\\[^\s:]+)/g, '[INTERNAL_PATH]');
 }
 
 export function classifyGeminiError(
@@ -316,6 +374,17 @@ export function classifyGeminiError(
     };
   }
 
+  if (rawMsg.includes('MALFORMED_MODEL_RESPONSE')) {
+    return {
+      status: 502,
+      code: 'MALFORMED_MODEL_RESPONSE',
+      message:
+        uiLanguage === 'bn'
+          ? 'বিশ্লেষণ মডেল থেকে অসম্পূর্ণ বা অপ্রত্যাশিত JSON উত্তর এসেছে। অনুগ্রহ করে আবার চেষ্টা করুন।'
+          : 'The analysis model returned an unexpected or incomplete response. Please try again.',
+    };
+  }
+
   return {
     status: 500,
     code: 'INVESTIGATION_ERROR',
@@ -324,6 +393,31 @@ export function classifyGeminiError(
         ? `অনুসন্ধান প্রক্রিয়ায় একটি সার্ভার ত্রুটি ঘটেছে: ${msg.slice(0, 140)}`
         : msg.slice(0, 180) || 'An unexpected server error occurred while processing the request.',
   };
+}
+
+export function parseGeminiJson<T>(rawText: string | undefined | null): T {
+  const trimmed = (rawText ?? '').trim();
+  if (!trimmed) {
+    throw new Error('MALFORMED_MODEL_RESPONSE: Empty response text');
+  }
+  const unfenced = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(unfenced) as T;
+  } catch {
+    const start = unfenced.indexOf('{');
+    const end = unfenced.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      try {
+        return JSON.parse(unfenced.slice(start, end + 1)) as T;
+      } catch {
+        // Fall through
+      }
+    }
+    throw new Error('MALFORMED_MODEL_RESPONSE: Invalid JSON payload');
+  }
 }
 
 export function detectLanguage(text: string): 'bn' | 'en' {

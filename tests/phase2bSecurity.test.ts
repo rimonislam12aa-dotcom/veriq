@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SmartTtlCache } from '../server/cache.js';
+import { RequestThrottleQueue, SmartTtlCache } from '../server/cache.js';
 import {
   classifyGeminiError,
   isGeminiConfigured,
   isNonRetryableQuotaError,
+  isTimeoutError,
 } from '../server/gemini.js';
 import { planInstitutionalRouting } from '../server/institutionalSources.js';
 import {
@@ -24,7 +25,7 @@ import {
 } from '../server/security.js';
 import type { GroundedSearchBundle } from '../server/search.js';
 import type { VerifiedSource } from '../src/types/veriq.js';
-import { ApiClientError, parseJsonResponse } from '../src/utils/api.js';
+import { ApiClientError, parseJsonResponse, resolveApiBase, sanitizeApiBase } from '../src/utils/api.js';
 
 test('Intelligent institutional routing selects PubMed for health, World Bank for economy, and BD Gov for SREDA/BD', () => {
   const healthProfile = buildQueryProfile(
@@ -149,7 +150,7 @@ test('Evidence integrity brief detects syndication clusters and prevents fabrica
   );
 });
 
-test('Security: CORS policy blocks wildcard and unauthorized origins, and rate limiter enforces 429', () => {
+test('Security: CORS policy blocks wildcard and unauthorized origins, allows AI Studio dev/pre siblings & forwarded hosts, and rate limiter enforces 429', () => {
   const allowed = resolveAllowedOrigins({
     ALLOWED_ORIGIN: 'https://veriq-app.github.io, *',
     APP_URL: 'https://ais-dev-example.run.app',
@@ -157,9 +158,23 @@ test('Security: CORS policy blocks wildcard and unauthorized origins, and rate l
   assert.equal(allowed.has('*'), false);
   assert.equal(allowed.has('https://veriq-app.github.io'), true);
   assert.equal(allowed.has('https://ais-dev-example.run.app'), true);
+  assert.equal(allowed.has('https://ais-pre-example.run.app'), true);
 
   assert.equal(isOriginAllowed('https://veriq-app.github.io', 'api.example.com', allowed), true);
+  assert.equal(isOriginAllowed('https://ais-pre-example.run.app', '127.0.0.1:3000', allowed), true);
+  assert.equal(
+    isOriginAllowed('https://ais-pre-other.run.app', 'ais-pre-other.run.app, proxy.internal', allowed),
+    true
+  );
+  assert.equal(
+    isOriginAllowed('http://localhost:3000', '127.0.0.1:3000', allowed, { allowLoopback: true }),
+    true
+  );
   assert.equal(isOriginAllowed('https://evil-attacker.example', 'api.example.com', allowed), false);
+  assert.equal(
+    isOriginAllowed('https://evil-attacker.example', '127.0.0.1:3000', allowed, { allowLoopback: true }),
+    false
+  );
   assert.equal(isOriginAllowed('https://api.example.com', 'api.example.com', allowed), true);
 
   const limiter = createRateLimiter({ windowMs: 60_000, maxRequests: 2 });
@@ -250,4 +265,54 @@ test('Frontend API parser handles Vercel 404 text and HTML 502 responses cleanly
   });
   const parsed = await parseJsonResponse<{ ok: boolean }>(validJsonRes, 'en');
   assert.equal(parsed.ok, true);
+});
+
+test('Frontend API base resolution ignores placeholder/malformed VITE_API_BASE_URL and forces same-origin in AI Studio Preview', () => {
+  assert.equal(sanitizeApiBase('https://your-backend.onrender.com।'), '');
+  assert.equal(sanitizeApiBase('https://your-backend.onrender.com/'), '');
+  assert.equal(sanitizeApiBase('MY_API_BASE_URL'), '');
+  assert.equal(sanitizeApiBase('https://example.com'), '');
+  assert.equal(sanitizeApiBase('https://veriq-api.example-host.io/'), 'https://veriq-api.example-host.io');
+
+  assert.equal(
+    resolveApiBase('https://veriq-api.onrender.com', 'ais-dev-2lxnx7bq65r6cwcopkalv3-1246975096.asia-northeast1.run.app'),
+    ''
+  );
+  assert.equal(
+    resolveApiBase('https://veriq-api.onrender.com', 'ais-pre-2lxnx7bq65r6cwcopkalv3-1246975096.asia-northeast1.run.app'),
+    ''
+  );
+  assert.equal(
+    resolveApiBase('https://veriq-api.onrender.com/', 'veriq-demo.github.io'),
+    'https://veriq-api.onrender.com'
+  );
+});
+
+test('RequestThrottleQueue spaces launches without blocking fast tasks behind slow ones, and timeouts map to 503', async () => {
+  const queue = new RequestThrottleQueue(30);
+  let resolveSlow!: () => void;
+  const slowDone = new Promise<void>((r) => {
+    resolveSlow = r;
+  });
+
+  const slowPromise = queue.enqueue(async () => {
+    await slowDone;
+    return 'slow';
+  });
+
+  const fastStart = Date.now();
+  const fastResult = await queue.enqueue(async () => 'fast');
+  const fastElapsed = Date.now() - fastStart;
+
+  assert.equal(fastResult, 'fast');
+  assert.ok(fastElapsed < 500, `Expected fast task not to wait for slow task, took ${fastElapsed}ms`);
+
+  resolveSlow();
+  assert.equal(await slowPromise, 'slow');
+
+  const timeoutErr = new Error('MODEL_REQUEST_TIMEOUT:gemini-4-hydrogen:18000ms');
+  assert.equal(isTimeoutError(timeoutErr), true);
+  const classified = classifyGeminiError(timeoutErr, 'en');
+  assert.equal(classified.status, 503);
+  assert.equal(classified.code, 'MODEL_UNAVAILABLE');
 });

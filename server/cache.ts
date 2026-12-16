@@ -92,36 +92,34 @@ export async function coalesceInFlight<T>(key: string, task: () => Promise<T>): 
   return promise;
 }
 
-// Serialized Gemini API queue with minimum inter-request spacing to prevent RPM bursts
-class RequestThrottleQueue {
-  private chain: Promise<void> = Promise.resolve();
-  private lastCompletedAt = 0;
+// Paced Gemini API launcher with minimum inter-request start spacing to prevent RPM bursts
+// without letting a single slow or timed-out model call deadlock unrelated requests.
+export class RequestThrottleQueue {
+  private slotChain: Promise<void> = Promise.resolve();
+  private lastStartedAt = 0;
   private readonly minSpacingMs: number;
 
   constructor(minSpacingMs = 400) {
     this.minSpacingMs = minSpacingMs;
   }
 
-  enqueue<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.chain.then(async () => {
-      const elapsed = Date.now() - this.lastCompletedAt;
+  private acquireLaunchSlot(): Promise<void> {
+    const slot = this.slotChain.then(async () => {
+      const elapsed = Date.now() - this.lastStartedAt;
       if (elapsed < this.minSpacingMs) {
         await new Promise((r) => setTimeout(r, this.minSpacingMs - elapsed));
       }
-      try {
-        return await fn();
-      } finally {
-        this.lastCompletedAt = Date.now();
-      }
+      this.lastStartedAt = Date.now();
     });
 
-    // Keep chain alive even when an individual task rejects
-    this.chain = run.then(
-      () => undefined,
-      () => undefined
-    );
+    // Keep slot chain alive if a prior task behaves unexpectedly
+    this.slotChain = slot.catch(() => undefined);
+    return slot;
+  }
 
-    return run;
+  async enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    await this.acquireLaunchSlot();
+    return fn();
   }
 }
 

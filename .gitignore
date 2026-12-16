@@ -1,5 +1,6 @@
 # Dependencies
 node_modules/
+bun.lock
 
 # Build & compiled artifacts
 build/
@@ -21,11 +22,32 @@ bun-debug.log*
 .env
 .env*
 !.env.example
+.pgpass
 *.pem
 *.key
+*.p12
+*.pfx
 
 # OS & editor files
 .DS_Store
 Thumbs.db
 .vscode/
 .idea/
+
+# Python & temporary Phase 1/2 SQLite crawler storage
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+data/
+*.sqlite
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.dump
+*.sql.bak
+backups/
+.vercel/
+tmp/
+*.secret*
+

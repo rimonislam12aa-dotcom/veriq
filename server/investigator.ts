@@ -10,7 +10,9 @@ import {
   GEMINI_INVESTIGATION_MODEL,
   GEMINI_SEARCH_MODEL,
   detectLanguage,
+  parseGeminiJson,
 } from './gemini.js';
+import type { CorpusRetrievalOptions } from './corpusRetrieval.js';
 import { runDualGroundedSearch, type GroundedSearchBundle } from './search.js';
 import {
   detectLikelySyndicationClusters,
@@ -52,11 +54,19 @@ export function buildEvidenceIntegrityBrief(bundle: GroundedSearchBundle): strin
   const categoryCounts = new Map<SourceCategory, number>();
   const missingDates: string[] = [];
   const snippetOnlyIds: string[] = [];
+  const corpusIds: string[] = [];
 
   for (const s of bundle.sources) {
     categoryCounts.set(s.categoryHint, (categoryCounts.get(s.categoryHint) ?? 0) + 1);
     if (!s.publicationDate) missingDates.push(s.id);
-    if (s.url.includes('news.google.com/rss/articles') || s.extractedText.length < 180) {
+    if (s.corpusMetadata?.isInternalCorpus) {
+      corpusIds.push(s.id);
+    }
+    if (
+      s.url.includes('news.google.com/rss/articles') ||
+      s.corpusMetadata?.contentDepth === 'snippet' ||
+      s.extractedText.length < 180
+    ) {
       snippetOnlyIds.push(s.id);
     }
   }
@@ -71,6 +81,11 @@ export function buildEvidenceIntegrityBrief(bundle: GroundedSearchBundle): strin
     .map(([k, v]) => `${k}: ${v}`)
     .join(', ');
   lines.push(`- Category Mix: ${catSummary || 'None'}`);
+  if (corpusIds.length > 0) {
+    lines.push(
+      `- Internal Crawler Corpus Sources (indexed locally — NOT live external verification and NOT automatically authoritative; verify claims independently and NEVER convert crawl/fetched timestamps into publication dates): ${corpusIds.join(', ')}`
+    );
+  }
   if (clusters.length > 0) {
     lines.push(
       `- Potential Non-Independent / Shared-Story Clusters (do NOT treat as independent confirmation): ${clusters
@@ -105,7 +120,17 @@ export function calibrateAssessmentLabel(
     label = 'Partially Supported';
   }
 
-  const hasAuthoritativePrimary = verifiedSources.some(
+  const corpusSourceIds = new Set(
+    bundle.sources.filter((s) => s.corpusMetadata?.isInternalCorpus).map((s) => s.id)
+  );
+  const externalVerifiedSources = verifiedSources.filter((s) => !corpusSourceIds.has(s.id));
+
+  // Unverified internal crawler corpus documents must NOT establish Strongly Supported on their own
+  if (label === 'Strongly Supported' && externalVerifiedSources.length === 0) {
+    label = 'Partially Supported';
+  }
+
+  const hasAuthoritativePrimary = externalVerifiedSources.some(
     (s) =>
       s.category === 'Government & Official' ||
       s.category === 'International Organization' ||
@@ -143,13 +168,19 @@ export interface InvestigationExecutionResult {
 export async function runEvidenceInvestigationWithMeta(
   query: string,
   requestedLanguage?: Language,
-  options?: { forceRefresh?: boolean }
+  options?: { forceRefresh?: boolean; corpusOptions?: CorpusRetrievalOptions }
 ): Promise<InvestigationExecutionResult> {
   const detectedLanguage = detectLanguage(query);
   const reportLanguage: Language = requestedLanguage ?? detectedLanguage;
+  const hasCustomCorpusOptions = Boolean(
+    options?.corpusOptions?.sqlitePath ||
+      options?.corpusOptions?.postgresAdapter ||
+      options?.corpusOptions?.backend ||
+      options?.corpusOptions?.env
+  );
   const cacheKey = `${reportLanguage}:${normalizeQueryKey(query)}`;
 
-  if (!options?.forceRefresh) {
+  if (!options?.forceRefresh && !hasCustomCorpusOptions) {
     const cachedMeta = investigationCache.getWithMeta(cacheKey);
     if (cachedMeta) {
       return {
@@ -161,24 +192,30 @@ export async function runEvidenceInvestigationWithMeta(
         usedFallback: false,
       };
     }
-  } else {
+  } else if (options?.forceRefresh) {
     investigationCache.delete(cacheKey);
   }
 
-  return coalesceInFlight(`investigate:${cacheKey}`, async () => {
+  const executeInvestigation = async (): Promise<InvestigationExecutionResult> => {
     const targetLangName = reportLanguage === 'bn' ? 'Bangla (বাংলা)' : 'English';
 
-    // Step 1 & 2: Multi-source live web & academic retrieval (reuses Search bundle cache if already fetched!)
+    // Step 1 & 2: Multi-source live web, academic, institutional & internal crawler corpus retrieval
     const bundle = await runDualGroundedSearch(query, detectedLanguage, options);
     const validSourceIds = new Set(bundle.sources.map((s) => s.id));
 
   const sourceListText = bundle.sources
-    .map(
-      (s) =>
-        `[${s.id}] Original Title: "${s.originalTitle}" | Publisher: ${s.publisher ?? s.domain} | Domain: ${s.domain} | Category Hint: ${s.categoryHint} | Date: ${
-          s.publicationDate ?? 'Not specified'
-        } | URL: ${s.url}\nExtracted Evidence: ${s.extractedText}`
-    )
+    .map((s) => {
+      const originInfo = s.corpusMetadata?.isInternalCorpus
+        ? ` | Origin: Internal Crawler Corpus (Indexed Document — NOT live verification; Crawled/Retrieved At: ${
+            s.corpusMetadata.fetchedAt ?? 'Unknown'
+          } — NOT publication date; Depth: ${s.corpusMetadata.contentDepth}; PubDate Source: ${
+            s.corpusMetadata.publicationDateSource ?? 'None'
+          })`
+        : ' | Origin: Live External Search';
+      return `[${s.id}] Original Title: "${s.originalTitle}" | Publisher: ${s.publisher ?? s.domain} | Domain: ${s.domain} | Category Hint: ${s.categoryHint}${originInfo} | Publication Date: ${
+        s.publicationDate ?? 'Not specified'
+      } | URL: ${s.url}\nExtracted Evidence: ${s.extractedText}`;
+    })
     .join('\n\n');
 
   const evidenceIntegrityBrief = buildEvidenceIntegrityBrief(bundle);
@@ -211,12 +248,12 @@ INSTRUCTIONS FOR STRUCTURED 8-STEP INVESTIGATION:
    - "Mixed Evidence"
    - "Not Sufficiently Supported"
    - "Contradicted by Available Evidence"
-   (If NO sources were retrieved, only 1 source exists, or evidence is snippet-only/unverified, you MUST NOT choose "Strongly Supported". Never treat multiple news outlets repeating the same announcement as independent verification.)
-3. Section A (directAnswer): Concise, balanced direct answer grounded strictly in retrieved evidence. Explicitly distinguish verified institutional/statistical facts, peer-reviewed academic findings, and reported media claims.
-4. Section B (supportingEvidence): 2-5 distinct findings supporting the claim. For each, separate "sourceFinding" (what retrieved sources actually report, noting whether it is an official indicator, academic study, or media claim) from "interpretation" (analytical implication), and cite exact "sourceIds" from [${Array.from(validSourceIds).join(', ')}].
+   (If NO sources were retrieved, only 1 source exists, evidence is snippet-only/unverified, or evidence comes solely from unverified Internal Crawler Corpus documents, you MUST NOT choose "Strongly Supported". Never treat multiple news outlets repeating the same announcement as independent verification.)
+3. Section A (directAnswer): Concise, balanced direct answer grounded strictly in retrieved evidence. Explicitly distinguish verified institutional/statistical facts, peer-reviewed academic findings, reported media claims, and indexed Internal Crawler Corpus documents.
+4. Section B (supportingEvidence): 2-5 distinct findings supporting the claim. For each, separate "sourceFinding" (what retrieved sources actually report, noting whether it is an official indicator, academic study, media claim, or internal crawler-corpus document) from "interpretation" (analytical implication), and cite exact "sourceIds" from [${Array.from(validSourceIds).join(', ')}].
 5. Section C (contradictingEvidence): 2-5 distinct contradicting findings, counter-evidence, policy implementation gaps, methodological limitations, or caveats. Separate "sourceFinding" from "interpretation", citing exact "sourceIds". If sources did not address a key counter-aspect, explicitly note that gap.
-6. Section D (sourceAnalysis): Evaluate EVERY verified source ID in [${Array.from(validSourceIds).join(', ')}]. Assign category, publicationDate (ONLY if explicitly present in retrieved metadata/content, else null — NEVER guess), relevantFinding, authorityAssessment (e.g. official indicator, peer-reviewed study, government agency, news wire/report), methodologyNote (mentioning snippet-only vs full abstract/data), and evidenceRole ("supporting" | "contradicting" | "mixed" | "context").
-7. Section E (evidenceAssessment): Evaluate strength, limitations (including any missing dates, snippet-only RSS limits, or unavailable institutional channels), sourceIndependence (explicitly state whether news outlets appear to report the same underlying announcement vs independent confirmation), agreementAndDisagreement, and 2-4 concrete unresolvedQuestions.
+6. Section D (sourceAnalysis): Evaluate EVERY retrieved source ID in [${Array.from(validSourceIds).join(', ')}]. Assign category, publicationDate (ONLY if explicitly present in retrieved publication metadata/content, else null — NEVER guess and NEVER use crawl/retrieved timestamps as publication dates), relevantFinding, authorityAssessment (explicitly note when a source is an unverified Internal Crawler Corpus document rather than live authoritative confirmation), methodologyNote (mentioning snippet-only vs full abstract/data and crawler-corpus origin where applicable), and evidenceRole ("supporting" | "contradicting" | "mixed" | "context").
+7. Section E (evidenceAssessment): Evaluate strength, limitations (including any missing dates, snippet-only RSS/corpus limits, or unavailable institutional channels), sourceIndependence (explicitly state whether news outlets appear to report the same underlying announcement vs independent confirmation, and distinguish crawler-corpus archive items from live external evidence), agreementAndDisagreement, and 2-4 concrete unresolvedQuestions.
 8. Section F (finalAssessment): Balanced final conclusion reflecting "Evidence before conclusions" and transparent uncertainty.
 9. Evidence Map: Create nodes (1 "main_claim" node, 2-4 "supporting" nodes, 2-4 "contradicting" nodes, 1-3 "research" nodes, 1-2 "unresolved" nodes) and edges connecting them strictly based on the investigated evidence (no unsupported links).
 10. Process Trace: Briefly summarize the 8 investigation steps actually performed for this query in ${targetLangName}.`;
@@ -226,7 +263,7 @@ INSTRUCTIONS FOR STRUCTURED 8-STEP INVESTIGATION:
     contents: synthesisPrompt,
     config: {
       responseMimeType: 'application/json',
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseSchema: {
         type: Type.OBJECT,
         properties: {
@@ -397,7 +434,7 @@ INSTRUCTIONS FOR STRUCTURED 8-STEP INVESTIGATION:
   });
 
   const response = execRes.response;
-  const parsed = JSON.parse(response.text ?? '{}') as {
+  const parsed = parseGeminiJson<{
     questionAnalysis?: InvestigationReport['questionAnalysis'];
     assessment?: AssessmentLabel;
     assessmentRationale?: string;
@@ -420,12 +457,13 @@ INSTRUCTIONS FOR STRUCTURED 8-STEP INVESTIGATION:
       edges: EvidenceMapEdge[];
     };
     processTrace?: InvestigationStepTrace[];
-  };
+  }>(response.text);
 
   // Re-attach ONLY real verified URLs and original titles from Stage 1; never fabricate missing dates
   const evalMap = new Map((parsed.sourceEvaluations ?? []).map((e) => [e.sourceId, e]));
   const verifiedSources: VerifiedSource[] = bundle.sources.map((raw) => {
     const ev = evalMap.get(raw.id);
+    const isCorpus = Boolean(raw.corpusMetadata?.isInternalCorpus);
     return {
       id: raw.id,
       originalTitle: raw.originalTitle,
@@ -434,8 +472,16 @@ INSTRUCTIONS FOR STRUCTURED 8-STEP INVESTIGATION:
       category: ev?.category ?? raw.categoryHint,
       publicationDate: verifyPublicationDateAgainstSource(ev?.publicationDate, raw),
       relevantFinding: ev?.relevantFinding ?? raw.extractedText.slice(0, 260),
-      authorityAssessment: ev?.authorityAssessment ?? '',
-      methodologyNote: ev?.methodologyNote ?? '',
+      authorityAssessment:
+        ev?.authorityAssessment ||
+        (isCorpus
+          ? `${raw.publisher || raw.domain} (Internal Crawler Corpus — unverified indexed document)`
+          : raw.publisher || raw.domain),
+      methodologyNote:
+        ev?.methodologyNote ||
+        (isCorpus
+          ? `Retrieved from internal crawler corpus (${raw.corpusMetadata?.contentDepth ?? 'full_text'}); requires independent verification.`
+          : ''),
       evidenceRole: ev?.evidenceRole ?? 'context',
     };
   });
@@ -511,7 +557,9 @@ INSTRUCTIONS FOR STRUCTURED 8-STEP INVESTIGATION:
     processTrace: parsed.processTrace ?? [],
   };
 
-    investigationCache.set(cacheKey, finalReport);
+    if (!hasCustomCorpusOptions) {
+      investigationCache.set(cacheKey, finalReport);
+    }
     return {
       data: finalReport,
       cacheHit: false,
@@ -520,7 +568,12 @@ INSTRUCTIONS FOR STRUCTURED 8-STEP INVESTIGATION:
       modelUsed: execRes.modelUsed,
       usedFallback: execRes.usedFallback,
     };
-  });
+  };
+
+  if (hasCustomCorpusOptions) {
+    return executeInvestigation();
+  }
+  return coalesceInFlight(`investigate:${cacheKey}`, executeInvestigation);
 }
 
 export async function runEvidenceInvestigation(
@@ -600,7 +653,7 @@ ${JSON.stringify(translatablePayload)}`,
     },
   });
 
-  const translated = JSON.parse(res.text ?? '{}') as typeof translatablePayload;
+  const translated = parseGeminiJson<typeof translatablePayload>(res.text);
 
   const supMap = new Map((translated.supportingEvidence ?? []).map((x) => [x.id, x]));
   const conMap = new Map((translated.contradictingEvidence ?? []).map((x) => [x.id, x]));
@@ -702,6 +755,7 @@ export async function answerAssistantFollowUp(
     for (const s of bundle.sources) {
       if (!existingUrls.has(s.url)) {
         existingUrls.add(s.url);
+        const isCorpus = Boolean(s.corpusMetadata?.isInternalCorpus);
         additionalSources.push({
           id: `S${nextIdx++}`,
           originalTitle: s.originalTitle,
@@ -710,8 +764,12 @@ export async function answerAssistantFollowUp(
           category: s.categoryHint,
           publicationDate: s.publicationDate,
           relevantFinding: s.extractedText.slice(0, 320),
-          authorityAssessment: s.publisher || s.domain,
-          methodologyNote: 'Additional source retrieved during follow-up research.',
+          authorityAssessment: isCorpus
+            ? `${s.publisher || s.domain} (Internal Crawler Corpus — unverified)`
+            : s.publisher || s.domain,
+          methodologyNote: isCorpus
+            ? `Retrieved from internal crawler corpus (${s.corpusMetadata?.contentDepth ?? 'full_text'}) during follow-up research; requires independent verification.`
+            : 'Additional source retrieved during follow-up research.',
           evidenceRole: 'context',
         });
         if (additionalSources.length >= 5) break;
@@ -794,10 +852,10 @@ INSTRUCTIONS:
     },
   });
 
-  const parsed = JSON.parse(res.text ?? '{}') as {
+  const parsed = parseGeminiJson<{
     answer?: string;
     sourceIdsCited?: string[];
-  };
+  }>(res.text);
 
   const validAllIds = new Set([
     ...report.sections.sourceAnalysis.map((s) => s.id),

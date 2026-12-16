@@ -18,7 +18,22 @@ export type RetrievalChannel =
   | 'PubMed'
   | 'DOAJ'
   | 'BD Government RSS'
-  | 'International Org RSS';
+  | 'International Org RSS'
+  | 'Crawler Corpus';
+
+export interface CorpusSourceMetadata {
+  documentId: string;
+  contentDepth: 'full_text' | 'snippet';
+  contentFormat: 'html_article' | 'pdf_document';
+  fetchedAt: string | null;
+  publicationDateSource: string | null;
+  retrievalScore: number;
+  contentSha256?: string | null;
+  urlHash?: string | null;
+  fetchedUrl?: string | null;
+  authors?: string[];
+  isInternalCorpus: true;
+}
 
 export interface RawRetrievedSource {
   id: string;
@@ -29,6 +44,7 @@ export interface RawRetrievedSource {
   publicationDate: string | null;
   publisher?: string;
   extractedText: string;
+  corpusMetadata?: CorpusSourceMetadata;
 }
 
 export interface RawRetrievedCandidate extends RawRetrievedSource {
@@ -333,7 +349,7 @@ export function inferSourceCategoryHint(
 function tokenizeText(text: string): string[] {
   return text
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+    .replace(/[^\p{L}\p{M}\p{N}\s-]/gu, ' ')
     .split(/[\s-]+/)
     .map((t) => t.trim())
     .filter((t) => t.length >= 2 && !STOPWORDS.has(t));
@@ -512,6 +528,25 @@ export function buildQueryProfile(
     topicTerms.push(tok);
   }
 
+  // Fallback promotion: when a query consists solely of broad/scaffold terms (e.g. "climate change",
+  // "renewable energy", "economic growth"), promote broad domain terms so valid matches are not all rejected.
+  if (topicTerms.length === 0 && anchorAcronyms.length === 0) {
+    if (broadTopicTerms.length > 0) {
+      topicTerms.push(...broadTopicTerms);
+      broadTopicTerms.length = 0;
+    } else {
+      const nonYearGeneric = genericTerms.filter((t) => !/^\d{4}$/.test(t));
+      if (nonYearGeneric.length > 0) {
+        topicTerms.push(...nonYearGeneric);
+        for (let i = genericTerms.length - 1; i >= 0; i--) {
+          if (!/^\d{4}$/.test(genericTerms[i])) {
+            genericTerms.splice(i, 1);
+          }
+        }
+      }
+    }
+  }
+
   return {
     rawQuery,
     language,
@@ -574,7 +609,7 @@ export function normalizeTitleForCompare(title: string): string {
     .toLowerCase()
     .replace(/\b(\d+)\s*(?:pc|percent|pct)\b/gi, '$1')
     .replace(/(\d+)%/g, '$1')
-    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -615,6 +650,7 @@ function candidateRichnessScore(c: RawRetrievedCandidate): number {
   if (c.publicationDate) richness += 6;
   if (c.doi) richness += 5;
   if (c.channel === 'OpenAlex') richness += 4;
+  if (c.channel !== 'Crawler Corpus') richness += 2;
   if (!c.url.includes('news.google.com/rss/articles')) richness += 3;
   return richness;
 }
@@ -623,6 +659,22 @@ function areCandidatesDuplicates(a: RawRetrievedCandidate, b: RawRetrievedCandid
   const doiA = extractCanonicalDoi(a.url, a.doi, a.extractedText);
   const doiB = extractCanonicalDoi(b.url, b.doi, b.extractedText);
   if (doiA && doiB && doiA === doiB) {
+    return true;
+  }
+
+  if (
+    a.corpusMetadata?.contentSha256 &&
+    b.corpusMetadata?.contentSha256 &&
+    a.corpusMetadata.contentSha256 === b.corpusMetadata.contentSha256
+  ) {
+    return true;
+  }
+
+  if (
+    a.corpusMetadata?.urlHash &&
+    b.corpusMetadata?.urlHash &&
+    a.corpusMetadata.urlHash === b.corpusMetadata.urlHash
+  ) {
     return true;
   }
 
@@ -662,6 +714,7 @@ function mergeCandidatePair(
     doi: primary.doi || secondary.doi || extractCanonicalDoi(secondary.url, secondary.doi),
     hasAbstract: Boolean(primary.hasAbstract || secondary.hasAbstract),
     citationCount: primary.citationCount ?? secondary.citationCount,
+    corpusMetadata: primary.channel === 'Crawler Corpus' ? primary.corpusMetadata : undefined,
   };
 }
 
@@ -880,8 +933,8 @@ export function scoreCandidateRelevance(
     }
   }
 
-  // Institutional authority bonus ONLY after subject match is verified
-  if (specificTopicMatches + acronymMatches > 0) {
+  // Institutional authority bonus ONLY after subject match is verified (never for unverified internal crawler corpus)
+  if (candidate.channel !== 'Crawler Corpus' && specificTopicMatches + acronymMatches > 0) {
     if (candidate.channel === 'BD Government RSS' || candidate.categoryHint === 'Government & Official') {
       score += 8;
       reasons.push('official_gov_authority');
@@ -939,6 +992,29 @@ export function scoreCandidateRelevance(
   }
 
   // Intent alignment bonus
+  const isExplanatoryQuestion =
+    /^\s*(why|how|what\s+(?:is|are|causes)|কেন|কিভাবে|কীভাবে)\b/i.test(profile.rawQuery);
+  if (isExplanatoryQuestion) {
+    const combinedText = `${candidate.originalTitle} ${candidate.extractedText}`;
+    const hasExplanatoryCue =
+      /\b(because|caused by|causes|mechanism|phenomenon|scattering|radiation|wavelength|process|explain|explains|reason|theory|effect)\b/i.test(
+        combinedText
+      ) || /(কারণ|ব্যাখ্যা|প্রক্রিয়া|ফলে|ঘটে)/.test(combinedText);
+    if (hasExplanatoryCue && (candidate.channel === 'Wikipedia' || candidate.hasAbstract)) {
+      score += 14;
+      reasons.push('explanatory_science_cue');
+    } else if (
+      candidate.channel === 'Google News RSS' &&
+      !hasExplanatoryCue &&
+      /\b(song|album|band|movie|film|ferrari|school|festival|studios|soccer|football|concert|christmas|tour)\b/i.test(
+        candidate.originalTitle
+      )
+    ) {
+      score -= 22;
+      reasons.push('news_off_topic_entertainment');
+    }
+  }
+
   if (profile.primaryIntent === 'policy_governance' && candidate.channel === 'Google News RSS') {
     score += 5;
   } else if (
@@ -1044,14 +1120,16 @@ export function selectRelevantSources(
 
   const maxAcademicShare = Math.max(4, Math.ceil(maxSources * 0.5));
   const maxInstitutionalShare = Math.max(3, Math.ceil(maxSources * 0.4));
+  const maxCorpusShare = Math.max(3, Math.floor(maxSources * 0.3));
 
-  // Pass 1: Add highest-scoring items while balancing academic, institutional, and journalism diversity
+  // Pass 1: Add highest-scoring items while balancing academic, institutional, corpus, and journalism diversity
   for (const item of acceptedItems) {
     if (chosen.length >= maxSources) break;
     const ch = item.candidate.channel;
     const isAcademic = ch === 'OpenAlex' || ch === 'CrossRef' || ch === 'PubMed' || ch === 'DOAJ';
     const isInstitutional =
       ch === 'World Bank' || ch === 'BD Government RSS' || ch === 'International Org RSS';
+    const isCorpus = ch === 'Crawler Corpus';
 
     const currentAcademicCount =
       (channelCounts.get('OpenAlex') ?? 0) +
@@ -1062,11 +1140,15 @@ export function selectRelevantSources(
       (channelCounts.get('World Bank') ?? 0) +
       (channelCounts.get('BD Government RSS') ?? 0) +
       (channelCounts.get('International Org RSS') ?? 0);
+    const currentCorpusCount = channelCounts.get('Crawler Corpus') ?? 0;
 
     if (isAcademic && currentAcademicCount >= maxAcademicShare) {
       continue;
     }
     if (isInstitutional && currentInstitutionalCount >= maxInstitutionalShare) {
+      continue;
+    }
+    if (isCorpus && currentCorpusCount >= maxCorpusShare) {
       continue;
     }
 
@@ -1099,6 +1181,7 @@ export function selectRelevantSources(
     publicationDate: item.candidate.publicationDate,
     publisher: item.candidate.publisher,
     extractedText: item.candidate.extractedText,
+    ...(item.candidate.corpusMetadata ? { corpusMetadata: item.candidate.corpusMetadata } : {}),
   }));
 
   const rejectedCount = scoredBreakdown.filter((s) => !s.accepted).length;

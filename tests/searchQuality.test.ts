@@ -280,3 +280,51 @@ test('Bangla query scoring matches both English academic abstracts and Bangla ne
   const selection = selectRelevantSources([enAcademic, bnNews], profile, { maxSources: 10 });
   assert.equal(selection.selected.length, 2);
 });
+
+test('Broad-domain queries like "climate change" do not collapse to zero sources and explanatory science questions outrank pop-culture news', () => {
+  const climateProfile = buildQueryProfile('climate change', 'en', ['climate change']);
+  assert.ok(climateProfile.topicTerms.includes('climate'));
+
+  const ipccWiki: RawRetrievedCandidate = {
+    id: '',
+    channel: 'Wikipedia',
+    hasAbstract: true,
+    originalTitle: 'Climate change — Wikipedia (EN)',
+    url: 'https://en.wikipedia.org/wiki/Climate_change',
+    domain: 'en.wikipedia.org',
+    categoryHint: 'Other Web Source',
+    publicationDate: '2026-12-01',
+    extractedText: 'Present-day climate change includes global warming and its impacts on Earth weather patterns.',
+  };
+  const climateScore = scoreCandidateRelevance(ipccWiki, climateProfile);
+  assert.equal(climateScore.accepted, true);
+
+  const skyProfile = buildQueryProfile('Why is the sky blue?', 'en', ['sky blue']);
+  const rayleighWiki: RawRetrievedCandidate = {
+    id: '',
+    channel: 'Wikipedia',
+    hasAbstract: true,
+    originalTitle: 'Diffuse sky radiation — Wikipedia (EN)',
+    url: 'https://en.wikipedia.org/wiki/Diffuse_sky_radiation',
+    domain: 'en.wikipedia.org',
+    categoryHint: 'Other Web Source',
+    publicationDate: '2026-12-01',
+    extractedText:
+      'Diffuse sky radiation is sunlight scattered by molecules in the atmosphere because of Rayleigh scattering, making the sky appear blue.',
+  };
+  const ferrariNews: RawRetrievedCandidate = {
+    id: '',
+    channel: 'Google News RSS',
+    hasAbstract: true,
+    originalTitle: 'Singer turns a Sky-Blue Ferrari into a Christmas love song - Daily News',
+    url: 'https://news.google.com/rss/articles/CBMiFerrari',
+    domain: 'dailynews.example',
+    categoryHint: 'Reputable Journalism',
+    publicationDate: '2026-12-11',
+    extractedText: 'Reported by Daily News on 2026-12-11.',
+  };
+  const rayleighScore = scoreCandidateRelevance(rayleighWiki, skyProfile);
+  const ferrariScore = scoreCandidateRelevance(ferrariNews, skyProfile);
+  assert.equal(rayleighScore.accepted, true);
+  assert.ok(rayleighScore.relevanceScore > ferrariScore.relevanceScore);
+});

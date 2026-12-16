@@ -18,7 +18,7 @@
 | Client Bundle & Source Maps | `dist/assets/` | Verified zero secrets, zero source maps (`.map`), and zero personal identifiers in production Vite build output. |
 | Arbitrary URL Fetching | `server/search.ts`, `server/institutionalSources.ts`, `server/searchQuality.ts` | Backend fetches only verified public API/RSS allowlisted endpoints and never crawls arbitrary URLs from search payloads. |
 | Input Validation | `server.ts` | Query length (`1..1000` chars), language enum (`bn`/`en`), assistant history bounds, and report object structure are strictly validated before execution. |
-| Dependency Audit | `bun.lock` | `bun audit` checked 261 packages with 0 known vulnerabilities. |
+| Dependency Audit | `package-lock.json` | `npm audit --audit-level=high` checked installed dependencies with 0 known vulnerabilities. |
 
 ## PoC Verification
 

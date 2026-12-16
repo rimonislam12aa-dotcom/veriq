@@ -10,11 +10,17 @@ import {
   generateContentWithRetry,
   generateContentWithRetryMeta,
   getGeminiClient,
+  parseGeminiJson,
 } from './gemini.js';
 import {
   runRoutedInstitutionalRetrieval,
   type InstitutionalChannelStatus,
 } from './institutionalSources.js';
+import {
+  retrieveCorpusCandidates,
+  type CorpusRetrievalOptions,
+  type CorpusRetrievalStatus,
+} from './corpusRetrieval.js';
 import {
   buildAdaptiveCounterQuery,
   buildQueryProfile,
@@ -39,6 +45,7 @@ export interface GroundedSearchBundle {
   retrievalChannelsUsed: string[];
   sources: RawRetrievedSource[];
   institutionalStatus?: InstitutionalChannelStatus[];
+  corpusStatus?: CorpusRetrievalStatus;
   qualitySummary?: {
     primaryIntent: QueryIntent;
     rawCandidatesCount: number;
@@ -384,6 +391,13 @@ async function planSearchQueries(
     const baseKeywords = extractLocalEnglishKeywords(query, 7);
     const shortKeywords = extractLocalEnglishKeywords(query, 4);
     const intentInfo = classifyQueryIntent(query, baseKeywords);
+    const isNaturalQuestion =
+      /^\s*(why|how|what|who|when|where|which)\b/i.test(query) || /\?\s*$/.test(query);
+    const cleanQuestion = query.replace(/[?!.]+$/g, '').trim();
+    const wikiQueryEn =
+      isNaturalQuestion && cleanQuestion.length > 0 && cleanQuestion.length <= 90
+        ? cleanQuestion
+        : shortKeywords;
     const plan: SearchQueryPlan = {
       primaryAcademicQuery: baseKeywords,
       counterAcademicQuery: buildAdaptiveCounterQuery(
@@ -393,7 +407,7 @@ async function planSearchQueries(
       ),
       newsQueryEn: baseKeywords,
       newsQueryBn: shortKeywords,
-      wikiQueryEn: shortKeywords,
+      wikiQueryEn,
       wikiQueryBn: shortKeywords,
     };
     queryPlanCache.set(cacheKey, plan);
@@ -435,7 +449,7 @@ Generate concise keyword strings (no full sentences) for academic & news databas
     },
   });
 
-  const parsed = JSON.parse(res.text ?? '{}') as Partial<SearchQueryPlan>;
+  const parsed = parseGeminiJson<Partial<SearchQueryPlan>>(res.text);
   const primaryAcademic = parsed.primaryAcademicQuery || query;
   const intentInfo = classifyQueryIntent(query, primaryAcademic);
   const adaptiveCounter = sanitizeCounterQueryForIntent(
@@ -511,19 +525,28 @@ async function tryGeminiGoogleSearchIfEnabled(
 export async function runDualGroundedSearch(
   query: string,
   language: Language,
-  options?: { forceRefresh?: boolean }
+  options?: {
+    forceRefresh?: boolean;
+    corpusOptions?: CorpusRetrievalOptions;
+  }
 ): Promise<GroundedSearchBundle> {
+  const hasCustomCorpusOptions = Boolean(
+    options?.corpusOptions?.sqlitePath ||
+      options?.corpusOptions?.postgresAdapter ||
+      options?.corpusOptions?.backend ||
+      options?.corpusOptions?.env
+  );
   const bundleKey = `${language}:${normalizeQueryKey(query)}`;
-  if (!options?.forceRefresh) {
+  if (!options?.forceRefresh && !hasCustomCorpusOptions) {
     const cachedBundle = searchBundleCache.get(bundleKey);
     if (cachedBundle) {
       return cachedBundle;
     }
-  } else {
+  } else if (options?.forceRefresh) {
     searchBundleCache.delete(bundleKey);
   }
 
-  return coalesceInFlight(`bundle:${bundleKey}`, async () => {
+  const executeRetrieval = async (): Promise<GroundedSearchBundle> => {
     const plan = await planSearchQueries(query, language);
     const queryProfile = buildQueryProfile(query, language, [
       plan.primaryAcademicQuery,
@@ -533,6 +556,12 @@ export async function runDualGroundedSearch(
       plan.wikiQueryBn,
     ]);
     const enNewsRegion: 'BD' | 'US' = queryProfile.regionHints.includes('BD') ? 'BD' : 'US';
+
+    const corpusSupplemental = [
+      plan.primaryAcademicQuery,
+      plan.newsQueryEn,
+      plan.newsQueryBn,
+    ].filter(Boolean);
 
     const [
       openAlexPrimary,
@@ -544,6 +573,7 @@ export async function runDualGroundedSearch(
       wikiBn,
       institutionalRes,
       geminiGrounded,
+      corpusRes,
     ] = await Promise.all([
       searchOpenAlex(plan.primaryAcademicQuery, 6),
       searchOpenAlex(plan.counterAcademicQuery, 4),
@@ -554,6 +584,19 @@ export async function runDualGroundedSearch(
       searchWikipedia(plan.wikiQueryBn, 'bn', language === 'bn' ? 3 : 2),
       runRoutedInstitutionalRetrieval(queryProfile, plan.primaryAcademicQuery),
       tryGeminiGoogleSearchIfEnabled(query),
+      retrieveCorpusCandidates(query, {
+        ...options?.corpusOptions,
+        limit: options?.corpusOptions?.limit ?? 6,
+        supplementalQueries: options?.corpusOptions?.supplementalQueries ?? corpusSupplemental,
+      }).catch(() => ({
+        candidates: [] as RawRetrievedCandidate[],
+        status: {
+          backend: (options?.corpusOptions?.backend ?? 'sqlite') as 'sqlite' | 'postgres',
+          available: false,
+          retrievedCount: 0,
+          reason: 'corpus_retrieval_error',
+        },
+      })),
     ]);
 
     const rawCandidates: RawRetrievedCandidate[] = [
@@ -566,6 +609,7 @@ export async function runDualGroundedSearch(
       ...newsEn,
       ...wikiBn,
       ...wikiEn,
+      ...corpusRes.candidates,
     ];
 
     const selection = selectRelevantSources(rawCandidates, queryProfile, {
@@ -589,6 +633,7 @@ export async function runDualGroundedSearch(
       retrievalChannelsUsed: selection.contributingChannels,
       sources: selection.selected,
       institutionalStatus: institutionalRes.channelStatuses,
+      corpusStatus: corpusRes.status,
       qualitySummary: {
         primaryIntent: queryProfile.primaryIntent,
         rawCandidatesCount: rawCandidates.length,
@@ -597,11 +642,16 @@ export async function runDualGroundedSearch(
       },
     };
 
-    if (bundle.sources.length > 0) {
+    if (bundle.sources.length > 0 && !hasCustomCorpusOptions) {
       searchBundleCache.set(bundleKey, bundle);
     }
     return bundle;
-  });
+  };
+
+  if (hasCustomCorpusOptions) {
+    return executeRetrieval();
+  }
+  return coalesceInFlight(`bundle:${bundleKey}`, executeRetrieval);
 }
 
 export interface SearchExecutionResult {
@@ -642,12 +692,16 @@ export async function runIntelligentWebSearchWithMeta(
     const bundle = await runDualGroundedSearch(query, detectedLanguage, options);
 
     const sourceListText = bundle.sources
-      .map(
-        (s) =>
-          `[${s.id}] Title: "${s.originalTitle}" | Publisher: ${s.publisher ?? s.domain} | Domain: ${s.domain} | Date: ${
-            s.publicationDate ?? 'Not specified'
-          } | URL: ${s.url}\nExtracted Content: ${s.extractedText}`
-      )
+      .map((s) => {
+        const originTag = s.corpusMetadata?.isInternalCorpus
+          ? ` | Origin: Internal Crawler Corpus (Indexed Document${
+              s.corpusMetadata.fetchedAt ? `, Crawled: ${s.corpusMetadata.fetchedAt}` : ''
+            } — NOT a publication date)`
+          : ' | Origin: Live External Search';
+        return `[${s.id}] Title: "${s.originalTitle}" | Publisher: ${s.publisher ?? s.domain} | Domain: ${s.domain}${originTag} | Publication Date: ${
+          s.publicationDate ?? 'Not specified'
+        } | URL: ${s.url}\nExtracted Content: ${s.extractedText.slice(0, 360)}`;
+      })
       .join('\n\n');
 
     const langLabel = responseLanguage === 'bn' ? 'Bangla (বাংলা)' : 'English';
@@ -659,13 +713,13 @@ export async function runIntelligentWebSearchWithMeta(
 User Query: "${query}"
 Target Output Language: ${langLabel}
 
-VERIFIED RETRIEVED SOURCES FROM LIVE SEARCH (${bundle.retrievalChannelsUsed.join(', ') || 'None'}):
+RETRIEVED SOURCES (Channels: ${bundle.retrievalChannelsUsed.join(', ') || 'None'}):
 ${sourceListText || 'NO SOURCES RETRIEVED.'}
 
 Task:
-1. Write a clear, concise, objective overview answering the query in ${langLabel}, grounded strictly in the retrieved sources above. If few or no sources were retrieved, state that honestly.
+1. Write a clear, concise, objective overview answering the query in ${langLabel}, grounded strictly in the retrieved sources above. Prioritize sources that directly address the user's question over tangential matches; if few or no relevant sources were retrieved, state that honestly. Distinguish internal indexed crawler-corpus documents from live external search results.
 2. Provide 3-5 factual key takeaways in ${langLabel}.
-3. For each verified source ID from [${bundle.sources.map((s) => s.id).join(', ')}], classify its category, preserve or refine publicationDate ONLY if stated in the source metadata/content, write a concise snippet of what it reports in ${langLabel}, and a short relevanceNote in ${langLabel}.
+3. For each verified source ID from [${bundle.sources.map((s) => s.id).join(', ')}], classify its category, preserve or refine publicationDate ONLY if explicitly stated in the source metadata/content (NEVER convert crawl/indexed timestamps into publication dates), write a concise snippet of what it reports in ${langLabel}, and a short relevanceNote in ${langLabel} (note if it is from the internal crawler corpus).
 CRITICAL: Do NOT invent new source IDs or modify original titles/URLs.`,
       config: {
         responseMimeType: 'application/json',
@@ -708,7 +762,7 @@ CRITICAL: Do NOT invent new source IDs or modify original titles/URLs.`,
     });
 
     const structuredRes = execRes.response;
-    const parsed = JSON.parse(structuredRes.text ?? '{}') as {
+    const parsed = parseGeminiJson<{
       overview?: string;
       keyTakeaways?: string[];
       sourceAnnotations?: Array<{
@@ -718,7 +772,7 @@ CRITICAL: Do NOT invent new source IDs or modify original titles/URLs.`,
         snippet: string;
         relevanceNote: string;
       }>;
-    };
+    }>(structuredRes.text);
 
     const annotationMap = new Map(
       (parsed.sourceAnnotations ?? []).map((a) => [a.sourceId, a])

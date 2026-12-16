@@ -26,7 +26,11 @@ export const LoadingProgressView: React.FC<LoadingProgressViewProps> = ({
   }, [t.loading.steps.length, query]);
 
   return (
-    <div className="max-w-3xl mx-auto px-4 sm:px-6 py-14 sm:py-20">
+    <div
+      role="status"
+      aria-live="polite"
+      className="max-w-3xl mx-auto px-4 sm:px-6 py-14 sm:py-20"
+    >
       <div className="p-6 sm:p-8 bg-[#F2F5F9] rounded-xl border border-slate-200">
         <div className="flex items-center gap-3">
           <Loader2 className="w-5 h-5 text-[#0D8A7E] animate-spin shrink-0" />

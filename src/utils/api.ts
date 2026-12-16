@@ -4,16 +4,50 @@ const RAW_API_BASE =
   (typeof import.meta !== 'undefined' && import.meta.env
     ? (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim()
     : '') ?? '';
-const API_BASE = RAW_API_BASE.replace(/\/+$/, '');
+
+const PLACEHOLDER_HOST_RE =
+  /^(?:your-backend|your-api|your-app|placeholder|replace-me|backend-url)\b|\.(?:example|invalid|test|localhost\.localdomain)$|^example\.(?:com|org|net)$/i;
+
+export function sanitizeApiBase(raw: string | undefined | null): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed || /^MY_/i.test(trimmed)) return '';
+  // Reject whitespace or non-ASCII characters (e.g. accidental copied prose or Bangla punctuation)
+  if (/[\s\u0080-\uFFFF]/.test(trimmed)) return '';
+
+  try {
+    const parsed = new URL(trimmed.replace(/\/+$/, ''));
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    if (parsed.username || parsed.password || !parsed.hostname) return '';
+    if (PLACEHOLDER_HOST_RE.test(parsed.hostname)) return '';
+    return parsed.origin;
+  } catch {
+    return '';
+  }
+}
+
+export function resolveApiBase(
+  rawEnvBase: string | undefined | null,
+  currentHostname?: string
+): string {
+  const host = (currentHostname ?? '').trim().toLowerCase();
+  // Unified Google AI Studio Dev/Preview servers always host /api/* on the same origin.
+  if (host && /^ais-(?:dev|pre)-[a-z0-9.-]+$/i.test(host)) {
+    return '';
+  }
+  return sanitizeApiBase(rawEnvBase);
+}
 
 /**
  * Resolves backend API URLs cleanly:
- * - Same-origin relative path (`/api/...`) by default in unified deployments.
- * - Optional public `VITE_API_BASE_URL` origin when static frontend is hosted separately (e.g. GitHub Pages / Vercel).
+ * - Same-origin relative path (`/api/...`) by default in unified deployments and AI Studio Preview.
+ * - Optional validated public `VITE_API_BASE_URL` origin when static frontend is hosted separately (e.g. GitHub Pages / Vercel).
  */
 export function apiUrl(path: string): string {
   const normalized = path.startsWith('/') ? path : `/${path}`;
-  return `${API_BASE}${normalized}`;
+  const currentHost =
+    typeof window !== 'undefined' && window.location ? window.location.hostname : '';
+  const apiBase = resolveApiBase(RAW_API_BASE, currentHost);
+  return `${apiBase}${normalized}`;
 }
 
 export class ApiClientError extends Error {

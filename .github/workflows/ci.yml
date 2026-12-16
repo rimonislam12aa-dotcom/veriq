@@ -6,9 +6,17 @@ on:
   pull_request:
     branches: [main, master]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -18,18 +26,33 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: TypeScript type check
         run: npm run lint
 
-      - name: Run unit & security tests
-        run: npx tsx --test tests/searchQuality.test.ts tests/phase2bSecurity.test.ts
+      - name: Validate PostgreSQL verification shell script syntax
+        run: bash -n scripts/verify-pg16.sh
+
+      - name: Run Node.js unit, security, schema & Phase 2 API tests
+        run: npx tsx --test tests/searchQuality.test.ts tests/phase2bSecurity.test.ts tests/dbSchemaStatic.test.ts tests/crawlerPhase2Api.test.ts
+
+      - name: Run Python crawler Phase 1 tests
+        run: python3 -m unittest tests/crawler_phase1_test.py -v
 
       - name: Verify root production build
         run: npm run build
+
+      - name: Run automated release-readiness & bundle hygiene check
+        run: npm run release:check -- --require-dist
 
       - name: Verify subpath production build
         env:

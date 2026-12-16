@@ -1,8 +1,15 @@
 name: Deploy VERIQ Frontend to GitHub Pages
 
+# SAFETY:
+# Automatic push deployments are disabled so private repositories on GitHub Free
+# never attempt unintended GitHub Pages deployments during development/verification.
+#
+# To deploy intentionally when the repository is public and GitHub Pages is enabled:
+#   1. In GitHub Repo Settings -> Variables -> Actions, set ENABLE_GITHUB_PAGES = "true"
+#      (and optionally VITE_API_BASE_URL / VITE_BASE_PATH).
+#   2. Trigger this workflow manually via Actions -> "Deploy VERIQ Frontend to GitHub Pages" -> Run workflow.
+#   (Or, once public, you may optionally re-enable `push: branches: [main]`.)
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -16,7 +23,9 @@ concurrency:
 
 jobs:
   build:
+    if: github.event.repository.visibility == 'public' && vars.ENABLE_GITHUB_PAGES == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -25,9 +34,10 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Build static frontend for GitHub Pages
         env:
@@ -44,10 +54,12 @@ jobs:
           path: dist
 
   deploy:
+    if: github.event.repository.visibility == 'public' && vars.ENABLE_GITHUB_PAGES == 'true'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: build
     steps:
       - name: Deploy to GitHub Pages

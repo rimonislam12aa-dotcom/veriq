@@ -28,15 +28,31 @@ Instead of acting as an ungrounded chatbot, VERIQ separates **live multi-channel
 ```text
 .
 ├── .github/workflows/
-│   ├── ci.yml                  # TypeScript, unit/security tests & root/subpath build checks
-│   └── deploy-pages.yml        # GitHub Pages static frontend build & deploy workflow
+│   ├── ci.yml                  # TypeScript, unit/security/schema/API/Python tests, release checks & build verification
+│   ├── deploy-pages.yml        # Opt-in GitHub Pages static frontend build & deploy workflow (manual trigger)
+│   └── pg16-verify.yml         # Isolated PostgreSQL 16 container runtime, migration, SCRAM & ACL verification
+├── crawler/                    # Phase 1 Python web crawler, extractor, robots/SSRF security & SQLite storage
+├── db/
+│   ├── migrations/             # PostgreSQL 16 schema migrations (001–003) with advisory locks & weighted FTS
+│   └── roles/                  # Least-privilege SCRAM-SHA-256 role provisioning scripts (002–003)
+├── docs/
+│   └── HYBRID_DATABASE_SETUP_BN.md # Bilingual setup notes for SQLite default & PostgreSQL 16 verification
 ├── public/
 │   └── favicon.svg
+├── scripts/
+│   ├── check-release-readiness.ts # Pre-release secret, gitignore, bundle & workflow hygiene checks
+│   ├── hash-admin-password.ts  # Offline scrypt password hash generator for Phase 2 admin auth
+│   ├── hash-pg-scram.ts        # Offline RFC 7677 SCRAM-SHA-256 verifier generator for PostgreSQL roles
+│   └── verify-pg16.sh          # Real PostgreSQL 16 migration, ACL, FTS & backup/restore verification script
 ├── server/
+│   ├── adminAuth.ts            # Phase 2 admin JWT & timing-safe scrypt authentication
 │   ├── cache.ts                # Smart TTL caches, in-flight coalescing & request queues
+│   ├── crawlerAdminRoutes.ts   # Authenticated Phase 2 crawler admin API routes
+│   ├── crawlerWorkerClient.ts  # Signed HMAC client for separated crawler worker execution
 │   ├── gemini.ts               # Server-side Gemini client, retry/fallback & error redaction
 │   ├── institutionalSources.ts # World Bank, PubMed, DOAJ & scoped institutional RSS clients
 │   ├── investigator.ts         # 8-step investigation engine, translation & assistant
+│   ├── phase2Db.ts             # Phase 2 SQLite job, audit log & token revocation store
 │   ├── search.ts               # Multi-channel grounded search & Raw Source Reuse
 │   ├── searchQuality.ts        # Intent classification, relevance scoring, dedup & SSRF guard
 │   └── security.ts             # CORS origin allowlist & sliding-window HTTP rate limiter
@@ -46,13 +62,18 @@ Instead of acting as an ungrounded chatbot, VERIQ separates **live multi-channel
 │   ├── types/veriq.ts          # Shared TypeScript interfaces
 │   └── utils/                  # API URL helper (VITE_API_BASE_URL) & local history storage
 ├── tests/
-│   ├── searchQuality.test.ts   # Phase 2A relevance, intent, dedup & SSRF unit tests
-│   ├── phase2bSecurity.test.ts # Phase 2B routing, integrity, CORS & security unit tests
-│   └── searchIntegration.test.ts # Live retrieval integration tests (0 extra Gemini calls)
+│   ├── crawlerPhase2Api.test.ts    # Phase 2 admin auth, job queue & HMAC security tests
+│   ├── crawler_phase1_test.py      # Python crawler robots, SSRF, extraction & SQLite FTS tests
+│   ├── dbSchemaStatic.test.ts      # Static PostgreSQL 16 migration, role, workflow & hygiene checks
+│   ├── phase2bSecurity.test.ts     # Phase 2B routing, integrity, CORS & security unit tests
+│   ├── searchIntegration.test.ts   # Live retrieval integration tests (0 extra Gemini calls)
+│   └── searchQuality.test.ts       # Phase 2A relevance, intent, dedup & SSRF unit tests
 ├── .env.example                # Safe placeholder template for environment variables
-├── .gitignore                  # Excludes secrets, build artifacts, logs & node_modules
+├── .gitignore                  # Excludes secrets, SQLite/dump files, build artifacts & node_modules
+├── docker-compose.yml          # Optional local PostgreSQL 16 profile (127.0.0.1 bound)
 ├── index.html
 ├── metadata.json
+├── package-lock.json
 ├── package.json
 ├── render.yaml                 # Optional Node.js PaaS backend blueprint (Render)
 ├── server.ts                   # Express + Vite server entry point (port 3000 default)
@@ -65,15 +86,14 @@ Instead of acting as an ungrounded chatbot, VERIQ separates **live multi-channel
 ## Local Installation & Development
 
 ### Prerequisites
-- **Node.js 20+** (or **Node.js 22**) and `npm` (or `bun`)
+- **Node.js 20+** (or **Node.js 22**) and `npm`
 - A server-side **Gemini API Key**
 
 ### Setup
 
 1. **Install dependencies**:
    ```bash
-   npm install
-   # or: bun install --frozen-lockfile
+   npm ci
    ```
 
 2. **Configure environment variables**:
@@ -114,18 +134,30 @@ Instead of acting as an ungrounded chatbot, VERIQ separates **live multi-channel
 # 1. TypeScript type check
 npm run lint
 
-# 2. Unit & security tests (offline / deterministic)
-npx tsx --test tests/searchQuality.test.ts tests/phase2bSecurity.test.ts
+# 2. Validate PostgreSQL 16 verification shell script syntax
+bash -n scripts/verify-pg16.sh
 
-# 3. Live institutional & grounded search integration tests (requires internet; 0 Gemini calls)
+# 3. Offline unit, security, schema & Phase 2 API tests (deterministic)
+npx tsx --test tests/searchQuality.test.ts tests/phase2bSecurity.test.ts tests/dbSchemaStatic.test.ts tests/crawlerPhase2Api.test.ts
+
+# 4. Python crawler Phase 1 unit & local SQLite FTS tests
+python3 -m unittest tests/crawler_phase1_test.py -v
+
+# 5. Live institutional & grounded search integration tests (requires internet; 0 Gemini calls)
 npx tsx --test tests/searchIntegration.test.ts
 
-# 4. Production frontend build (root hosting)
+# 6. Production frontend build (root hosting) & automated release-readiness audit
 npm run build
+npm run release:check -- --require-dist
 
-# 5. Production server start (after npm run build)
+# 7. Production server start (after npm run build)
 npm start
 ```
+
+### PostgreSQL 16 Schema & Security Verification
+- Offline SQL & role static checks run automatically in `tests/dbSchemaStatic.test.ts`.
+- Full live PostgreSQL 16 migration (`001`–`003`), `SCRAM-SHA-256` authentication, least-privilege ACL (`veriq_crawler_rw`, `veriq_api_ro`, `veriq_api_admin`), weighted FTS, concurrency lock, and `pg_dump`/`pg_restore` verification runs inside GitHub Actions via `.github/workflows/pg16-verify.yml` (`scripts/verify-pg16.sh`).
+- Generate PostgreSQL `SCRAM-SHA-256` verifiers offline via `npx tsx scripts/hash-pg-scram.ts` (see `docs/HYBRID_DATABASE_SETUP_BN.md`).
 
 ---
 
@@ -135,23 +167,24 @@ Because **GitHub Pages** hosts static files only and cannot run Express or prote
 
 ### Option 1: Unified Node.js Deployment (Single Server)
 Deploy the full repository to any Node.js host (Cloud Run, Render, Railway, Fly.io, VPS):
-- Build command: `npm install && npm run build`
+- Build command: `npm ci && npm run build`
 - Start command: `npm start`
 - Environment variables: `NODE_ENV=production`, `GEMINI_API_KEY=<your-key>`
 - Leave `VITE_API_BASE_URL` empty and `VITE_BASE_PATH=/`.
 
 ### Option 2: GitHub Pages (Frontend) + Independent Node.js Backend
 1. **Deploy the Express Backend** (e.g., via `render.yaml` on Render, or Railway / Cloud Run / Fly.io):
-   - Build command: `npm install && npm run build`
+   - Build command: `npm ci && npm run build`
    - Start command: `npm start`
    - Health check path: `/api/health`
    - Set environment variables:
      - `NODE_ENV=production`
      - `GEMINI_API_KEY=<your-server-key>`
      - `ALLOWED_ORIGIN=https://<your-github-username>.github.io` *(origin only — do NOT include `/<repo-name>/`)*
-2. **Configure GitHub Pages for the Frontend**:
-   - In your GitHub repository, open **Settings > Pages** and set **Source** to **GitHub Actions**.
+2. **Configure GitHub Pages for the Frontend (Opt-In Manual Trigger)**:
+   - In your **public** GitHub repository, open **Settings > Pages** and set **Source** to **GitHub Actions**.
    - Open **Settings > Secrets and variables > Actions > Variables** and add:
+     - `ENABLE_GITHUB_PAGES` = `true` *(required safety gate; auto-deploy on `push` is disabled)*
      - `VITE_API_BASE_URL` = `https://<your-backend-domain>`
-     - *(Optional)* `VITE_BASE_PATH` = `/` only if deploying to a custom root domain; otherwise `.github/workflows/deploy-pages.yml` automatically uses `/<repo-name>/`.
-   - Push to `main` (or trigger **Deploy VERIQ Frontend to GitHub Pages** manually from the Actions tab).
+     - *(Optional)* `VITE_BASE_PATH` = `/` only if deploying to a custom root domain; otherwise `.github.workflows/deploy-pages.yml` automatically uses `/<repo-name>/`.
+   - Trigger **Deploy VERIQ Frontend to GitHub Pages** manually from the **Actions** tab (`workflow_dispatch`).
