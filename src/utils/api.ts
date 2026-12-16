@@ -1,9 +1,13 @@
 import type { Language } from '../types/veriq';
 
-const RAW_API_BASE =
-  (typeof import.meta !== 'undefined' && import.meta.env
-    ? (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim()
-    : '') ?? '';
+export const API_BASE_URL =
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL
+    ? (import.meta.env.VITE_API_BASE_URL as string).trim().replace(/\/+$/, '')
+    : typeof process !== 'undefined' && process.env?.VITE_API_BASE_URL
+      ? (process.env.VITE_API_BASE_URL as string).trim().replace(/\/+$/, '')
+      : '') || '';
+
+const RAW_API_BASE = API_BASE_URL;
 
 const PLACEHOLDER_HOST_RE =
   /^(?:your-backend|your-api|your-app|placeholder|replace-me|backend-url)\b|\.(?:example|invalid|test|localhost\.localdomain)$|^example\.(?:com|org|net)$/i;
@@ -39,14 +43,23 @@ export function resolveApiBase(
 
 /**
  * Resolves backend API URLs cleanly:
- * - Same-origin relative path (`/api/...`) by default in unified deployments and AI Studio Preview.
- * - Optional validated public `VITE_API_BASE_URL` origin when static frontend is hosted separately (e.g. GitHub Pages / Vercel).
+ * - Uses import.meta.env.VITE_API_BASE_URL when configured to route requests to the Railway backend.
+ * - Defaults to same-origin relative path (/api/...) when VITE_API_BASE_URL is not set.
  */
 export function apiUrl(path: string): string {
   const normalized = path.startsWith('/') ? path : `/${path}`;
+  const envBase =
+    (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL
+      ? (import.meta.env.VITE_API_BASE_URL as string).trim().replace(/\/+$/, '')
+      : '') || RAW_API_BASE;
+
+  if (envBase && !/^MY_/i.test(envBase)) {
+    return `${envBase}${normalized}`;
+  }
+
   const currentHost =
     typeof window !== 'undefined' && window.location ? window.location.hostname : '';
-  const apiBase = resolveApiBase(RAW_API_BASE, currentHost);
+  const apiBase = resolveApiBase(envBase, currentHost);
   return `${apiBase}${normalized}`;
 }
 
