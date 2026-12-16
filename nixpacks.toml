@@ -1,21 +1,14 @@
-providers = ["node", "python"]
+providers = ["node"]
 
 [variables]
 NODE_VERSION = "22"
-NPM_VERSION = "10"
-PYTHON_VERSION = "3.11"
 
 [phases.setup]
-nixPkgs = ["nodejs_22", "npm", "python311"]
+nixPkgs = ["nodejs_22", "npm"]
 
 [phases.install]
 cmds = [
-  "export PATH=$PATH",
-  "node -v",
-  "npm -v",
-  "npm ci",
-  "python3 -m pip install --upgrade pip",
-  "pip install -r requirements.txt"
+  "npm ci"
 ]
 
 [phases.build]
@@ -24,4 +17,4 @@ cmds = [
 ]
 
 [start]
-cmd = "node server.ts"
+cmd = "npm start"
