@@ -19,6 +19,7 @@ import {
   verifyPublicationDateAgainstSource,
 } from '../server/searchQuality.js';
 import {
+  createCorsAndSecurityMiddleware,
   createRateLimiter,
   isOriginAllowed,
   resolveAllowedOrigins,
@@ -183,6 +184,107 @@ test('Security: CORS policy blocks wildcard and unauthorized origins, allows AI 
   const blocked = limiter.check('1.2.3.4', 3000);
   assert.equal(blocked.allowed, false);
   assert.ok(blocked.retryAfterSec >= 1);
+});
+
+test('Security & Railway Deployment: CORS middleware supports cors package, Railway environment variables, wildcard domains, and preflight headers', async () => {
+  // 1. Verify Railway env var resolution & normalization
+  const railwayOrigins = resolveAllowedOrigins({
+    CORS_ORIGIN: 'https://veriq-web.up.railway.app',
+    FRONTEND_URL: 'https://veriq.vercel.app/',
+    CLIENT_URL: 'http://localhost:5173',
+    RAILWAY_PUBLIC_DOMAIN: 'veriq-api-production.up.railway.app',
+    RAILWAY_STATIC_URL: 'veriq-static.up.railway.app',
+  });
+  assert.equal(railwayOrigins.has('https://veriq-web.up.railway.app'), true);
+  assert.equal(railwayOrigins.has('https://veriq.vercel.app'), true);
+  assert.equal(railwayOrigins.has('http://localhost:5173'), true);
+  assert.equal(railwayOrigins.has('https://veriq-api-production.up.railway.app'), true);
+  assert.equal(railwayOrigins.has('https://veriq-static.up.railway.app'), true);
+
+  // 2. Wildcard domain pattern matching
+  const wildcardOrigins = new Set(['https://*.vercel.app', 'https://*.up.railway.app']);
+  assert.equal(isOriginAllowed('https://veriq-frontend.vercel.app', 'api.railway.app', wildcardOrigins), true);
+  assert.equal(isOriginAllowed('https://veriq-demo.up.railway.app', 'api.railway.app', wildcardOrigins), true);
+  assert.equal(isOriginAllowed('https://evil.attacker.org', 'api.railway.app', wildcardOrigins), false);
+
+  // 3. Full wildcard mode (when ALLOWED_ORIGIN="*" or CORS_ALLOW_ALL="true")
+  assert.equal(
+    isOriginAllowed('https://any-external-domain.example.com', 'api.railway.app', railwayOrigins, {
+      allowAnyOrigin: true,
+    }),
+    true
+  );
+
+  // 4. Live Express middleware preflight and header exposure check
+  const express = (await import('express')).default;
+  const http = await import('node:http');
+
+  const app = express();
+  app.use(
+    '/api',
+    createCorsAndSecurityMiddleware(() => ({
+      CORS_ORIGIN: 'https://veriq.vercel.app, https://*.up.railway.app',
+    }))
+  );
+  app.get('/api/test', (_req, res) => {
+    res.setHeader('X-VERIQ-Cache', 'HIT');
+    res.json({ ok: true });
+  });
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const addr = server.address() as import('net').AddressInfo;
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    // OPTIONS preflight with allowed origin
+    const preflight = await fetch(`${baseUrl}/api/test`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://veriq.vercel.app',
+        'Access-Control-Request-Method': 'GET',
+        'Access-Control-Request-Headers': 'Content-Type, Authorization, X-VERIQ-Client',
+      },
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get('access-control-allow-origin'), 'https://veriq.vercel.app');
+    assert.match(preflight.headers.get('access-control-allow-methods') ?? '', /GET/);
+    assert.match(preflight.headers.get('access-control-allow-methods') ?? '', /POST/);
+    assert.match(preflight.headers.get('access-control-allow-headers') ?? '', /Authorization/i);
+    assert.equal(preflight.headers.get('access-control-allow-credentials'), 'true');
+    assert.equal(preflight.headers.get('access-control-max-age'), '86400');
+
+    // OPTIONS preflight with wildcard subdomain matching
+    const preflightWildcard = await fetch(`${baseUrl}/api/test`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://frontend-preview.up.railway.app',
+      },
+    });
+    assert.equal(preflightWildcard.status, 204);
+    assert.equal(
+      preflightWildcard.headers.get('access-control-allow-origin'),
+      'https://frontend-preview.up.railway.app'
+    );
+
+    // Actual GET request exposes custom VERIQ headers
+    const getRes = await fetch(`${baseUrl}/api/test`, {
+      headers: { Origin: 'https://veriq.vercel.app' },
+    });
+    assert.equal(getRes.status, 200);
+    assert.equal(getRes.headers.get('access-control-allow-origin'), 'https://veriq.vercel.app');
+    assert.match(getRes.headers.get('access-control-expose-headers') ?? '', /X-VERIQ-Cache/i);
+
+    // Forbidden origin is blocked with 403
+    const blockedRes = await fetch(`${baseUrl}/api/test`, {
+      headers: { Origin: 'https://malicious-site.example' },
+    });
+    assert.equal(blockedRes.status, 403);
+    const blockedJson = (await blockedRes.json()) as { code: string };
+    assert.equal(blockedJson.code, 'CORS_FORBIDDEN');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
 
 test('Security & Error Handling: missing env vars, auth failures, quota flags, secret redaction, and TTL cache expiry', () => {

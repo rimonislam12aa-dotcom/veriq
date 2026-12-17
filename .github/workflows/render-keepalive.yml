@@ -1,0 +1,52 @@
+name: Keep Render App Alive
+
+on:
+  schedule:
+    # Triggers every 10 minutes to prevent Render free instance spin-down (inactivity timeout is ~15 min)
+    - cron: '*/10 * * * *'
+  workflow_dispatch: # Allows manual trigger from the GitHub Actions dashboard
+
+concurrency:
+  group: render-keepalive
+  cancel-in-progress: false
+
+jobs:
+  keep-alive:
+    name: Ping Render Instance
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Send Keep-Alive Ping via curl
+        run: |
+          TARGET_URL="https://veriq-qtru.onrender.com"
+          echo "==> [$(date -u '+%Y-%m-%d %H:%M:%S UTC')] Sending keep-alive ping to: $TARGET_URL"
+
+          # Perform resilient curl with retry to handle cold starts & transient connection pauses
+          HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+            --connect-timeout 30 \
+            --max-time 60 \
+            --retry 3 \
+            --retry-delay 5 \
+            --retry-all-errors \
+            -H "User-Agent: GitHub-Actions-KeepAlive/1.0 (VERIQ)" \
+            "$TARGET_URL")
+
+          echo "==> Response HTTP Status Code: $HTTP_CODE"
+
+          # Also warm up the backend API health check endpoint
+          API_HEALTH_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+            --connect-timeout 20 \
+            --max-time 30 \
+            -H "User-Agent: GitHub-Actions-KeepAlive/1.0 (VERIQ)" \
+            "$TARGET_URL/api/health" || echo "000")
+
+          echo "==> Health Check Endpoint (/api/health) HTTP Status Code: $API_HEALTH_CODE"
+
+          if [ "$HTTP_CODE" -ge 200 ] && [ "$HTTP_CODE" -lt 500 ]; then
+            echo "==> SUCCESS: Render app is warm, active, and reachable."
+            exit 0
+          else
+            echo "==> WARNING: Ping was delivered (triggering Render spin-up), returned HTTP $HTTP_CODE."
+            exit 0
+          fi

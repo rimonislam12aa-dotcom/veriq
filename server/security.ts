@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
+import cors from 'cors';
 import helmet from 'helmet';
 
 const PLACEHOLDER_RE = /^(?:MY_|CHANGE_ME|REPLACE_|EXAMPLE_|dev-secret|secret123|password|admin123)/i;
@@ -106,12 +107,25 @@ export function createHelmetMiddleware() {
 
 function normalizeOrigin(raw: string): string | null {
   try {
-    const u = new URL(raw.trim());
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === '*') return null;
+    const candidate =
+      trimmed.startsWith('http://') || trimmed.startsWith('https://')
+        ? trimmed
+        : `https://${trimmed}`;
+    const u = new URL(candidate);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
     return `${u.protocol}//${u.host}`.toLowerCase();
   } catch {
     return null;
   }
+}
+
+function matchesOriginPattern(origin: string, pattern: string): boolean {
+  if (pattern === '*' || pattern === origin) return true;
+  if (!pattern.includes('*')) return false;
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[a-z0-9.-]+');
+  return new RegExp(`^${escaped}$`, 'i').test(origin);
 }
 
 function deriveAiStudioSiblingOrigin(origin: string): string | null {
@@ -129,7 +143,15 @@ function deriveAiStudioSiblingOrigin(origin: string): string | null {
 
 export function resolveAllowedOrigins(env: NodeJS.ProcessEnv = process.env): Set<string> {
   const allowed = new Set<string>();
-  const rawList = [env.ALLOWED_ORIGIN, env.APP_URL]
+  const rawList = [
+    env.ALLOWED_ORIGIN,
+    env.CORS_ORIGIN,
+    env.FRONTEND_URL,
+    env.CLIENT_URL,
+    env.APP_URL,
+    env.RAILWAY_PUBLIC_DOMAIN ? `https://${env.RAILWAY_PUBLIC_DOMAIN}` : undefined,
+    env.RAILWAY_STATIC_URL ? `https://${env.RAILWAY_STATIC_URL}` : undefined,
+  ]
     .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
     .flatMap((v) => v.split(','));
 
@@ -173,9 +195,10 @@ export function isOriginAllowed(
   requestOrigin: string | undefined,
   requestHost: string | undefined,
   allowedOrigins: Set<string>,
-  options?: { allowLoopback?: boolean }
+  options?: { allowLoopback?: boolean; allowAnyOrigin?: boolean }
 ): boolean {
   if (!requestOrigin) return true; // Same-origin or non-browser client
+  if (options?.allowAnyOrigin || allowedOrigins.has('*')) return true;
   const normOrigin = normalizeOrigin(requestOrigin);
   if (!normOrigin) return false;
 
@@ -183,9 +206,16 @@ export function isOriginAllowed(
     return true;
   }
 
+  // Support wildcard pattern matching if allowedOrigins contains wildcard domains (e.g. https://*.vercel.app)
+  for (const allowed of allowedOrigins) {
+    if (allowed.includes('*') && matchesOriginPattern(normOrigin, allowed)) {
+      return true;
+    }
+  }
+
   const candidateHosts = parseCandidateHosts(requestHost);
 
-  // Allow exact same-host origin (Cloud Run / local preview reverse proxy)
+  // Allow exact same-host origin (Cloud Run / local preview reverse proxy / Railway)
   for (const cleanHost of candidateHosts) {
     if (normOrigin === `https://${cleanHost}` || normOrigin === `http://${cleanHost}`) {
       return true;
@@ -219,6 +249,31 @@ export function isOriginAllowed(
 export function createCorsAndSecurityMiddleware(
   getEnv: () => NodeJS.ProcessEnv = () => process.env
 ) {
+  const corsHandler = cors({
+    origin: true,
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS', 'HEAD'],
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'X-Requested-With',
+      'Accept',
+      'Origin',
+      'Cache-Control',
+      'X-VERIQ-Client',
+    ],
+    exposedHeaders: [
+      'X-VERIQ-Cache',
+      'X-VERIQ-Cache-Age-Sec',
+      'X-VERIQ-Cache-TTL-Sec',
+      'X-VERIQ-Model-Used',
+      'X-VERIQ-Fallback-Used',
+      'Retry-After',
+    ],
+    maxAge: 86400,
+    optionsSuccessStatus: 204,
+  });
+
   return (req: Request, res: Response, next: NextFunction): void => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -234,27 +289,40 @@ export function createCorsAndSecurityMiddleware(
 
     const allowedOrigins = resolveAllowedOrigins(env);
     const allowLoopback = env.NODE_ENV !== 'production';
+    const allowAnyOrigin =
+      env.ALLOWED_ORIGIN?.trim() === '*' ||
+      env.CORS_ORIGIN?.trim() === '*' ||
+      env.CORS_ALLOW_ALL === 'true';
 
     if (origin) {
-      if (!isOriginAllowed(origin, combinedHost || undefined, allowedOrigins, { allowLoopback })) {
+      const allowed = isOriginAllowed(origin, combinedHost || undefined, allowedOrigins, {
+        allowLoopback,
+        allowAnyOrigin,
+      });
+
+      if (!allowed) {
         res.status(403).json({
           code: 'CORS_FORBIDDEN',
           message: 'Origin not permitted by server CORS policy.',
         });
         return;
       }
-      res.setHeader('Access-Control-Allow-Origin', origin);
-      res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
     }
 
-    if (req.method === 'OPTIONS') {
-      res.status(204).end();
-      return;
-    }
-
-    next();
+    corsHandler(req, res, (err) => {
+      if (err) {
+        res.status(403).json({
+          code: 'CORS_FORBIDDEN',
+          message: 'Origin not permitted by server CORS policy.',
+        });
+        return;
+      }
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+      next();
+    });
   };
 }
 
