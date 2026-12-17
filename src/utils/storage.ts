@@ -92,7 +92,9 @@ export function formatReportAsMarkdown(report: InvestigationReport): string {
   const lines: string[] = [
     `# VERIQ Evidence Investigation Report`,
     `**Query:** ${report.query}`,
-    `**Assessment:** ${report.assessment}`,
+    `**Assessment:** ${report.assessment}${
+      report.evidenceClassification ? ` (${report.evidenceClassification})` : ''
+    }`,
     `**Rationale:** ${report.assessmentRationale}`,
     `**Date:** ${new Date(report.createdAt).toISOString()}`,
     '',
@@ -102,21 +104,29 @@ export function formatReportAsMarkdown(report: InvestigationReport): string {
     `## Section B: Supporting Evidence`,
     ...report.sections.supportingEvidence.map(
       (e, i) =>
-        `${i + 1}. **${e.claim}** [${e.sourceIds.join(', ')}]\n   - Source Finding: ${e.sourceFinding}\n   - Analytical Interpretation: ${e.interpretation}`
+        `${i + 1}. **${e.claim}** [${e.sourceIds.join(', ')}]${
+          e.directness ? ` (${e.directness})` : ''
+        }\n   - Source Finding: ${e.sourceFinding}\n   - Analytical Interpretation: ${e.interpretation}`
     ),
     '',
     `## Section C: Contradicting Evidence & Limitations`,
     ...report.sections.contradictingEvidence.map(
       (e, i) =>
-        `${i + 1}. **${e.claim}** [${e.sourceIds.join(', ')}]\n   - Source Finding: ${e.sourceFinding}\n   - Analytical Interpretation: ${e.interpretation}`
+        `${i + 1}. **${e.claim}** [${e.sourceIds.join(', ')}]${
+          e.directness ? ` (${e.directness})` : ''
+        }\n   - Source Finding: ${e.sourceFinding}\n   - Analytical Interpretation: ${e.interpretation}`
     ),
     '',
     `## Section D: Source Analysis`,
     ...report.sections.sourceAnalysis.map(
       (s) =>
-        `- **[${s.id}] ${s.originalTitle}** (${s.domain} | ${s.category}${
+        `- **[${s.id}] ${s.originalTitle}** (${s.publisher || s.domain} | ${s.category}${
           s.publicationDate ? ` | ${s.publicationDate}` : ''
-        })\n  - Finding: ${s.relevantFinding}\n  - Authority: ${s.authorityAssessment}\n  - URL: ${s.url}`
+        }${s.doi ? ` | DOI: ${s.doi}` : ''}${
+          s.verificationStatus ? ` | ${s.verificationStatus}` : ''
+        }${s.contentAccessLevel ? ` | ${s.contentAccessLevel}` : ''})\n  - Finding: ${
+          s.relevantFinding
+        }\n  - Authority: ${s.authorityAssessment}\n  - URL: ${s.url}`
     ),
     '',
     `## Section E: Evidence Assessment`,

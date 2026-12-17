@@ -15,6 +15,51 @@ export type SourceCategory =
   | 'Policy & Think Tank'
   | 'Other Web Source';
 
+export type ReliabilityTier =
+  | 'priority_1_primary'
+  | 'priority_2_research'
+  | 'priority_3_journalism'
+  | 'priority_4_other';
+
+export type VerificationStatus =
+  | 'verified_metadata'
+  | 'metadata_mismatch'
+  | 'unverified'
+  | 'verification_failed';
+
+export type ContentAccessLevel =
+  | 'Full Text Reviewed'
+  | 'Abstract Reviewed'
+  | 'Metadata Only'
+  | 'Snippet Only'
+  | 'Source Unavailable'
+  | 'Verification Failed';
+
+export type EvidenceNature =
+  | 'primary_evidence'
+  | 'secondary_reporting'
+  | 'official_dataset'
+  | 'encyclopedic_reference'
+  | 'indexed_archive';
+
+export type StudyType =
+  | 'systematic_review'
+  | 'meta_analysis'
+  | 'experimental_study'
+  | 'observational_study'
+  | 'theoretical_model'
+  | 'official_statement'
+  | 'dataset_indicator'
+  | 'news_report'
+  | 'general_reference';
+
+export type EvidenceClassification =
+  | 'Strong Evidence'
+  | 'Moderate Evidence'
+  | 'Limited Evidence'
+  | 'Insufficient Evidence'
+  | 'Conflicting Evidence';
+
 export interface VerifiedSource {
   id: string; // e.g., "S1"
   originalTitle: string;
@@ -26,6 +71,16 @@ export interface VerifiedSource {
   authorityAssessment: string;
   methodologyNote: string;
   evidenceRole: 'supporting' | 'contradicting' | 'mixed' | 'context';
+  publisher?: string;
+  doi?: string | null;
+  authors?: string[];
+  reliabilityTier?: ReliabilityTier;
+  verificationStatus?: VerificationStatus;
+  verificationNote?: string;
+  contentAccessLevel?: ContentAccessLevel;
+  evidenceNature?: EvidenceNature;
+  studyType?: StudyType;
+  limitations?: string[];
 }
 
 export interface EvidenceItem {
@@ -34,6 +89,7 @@ export interface EvidenceItem {
   sourceFinding: string;
   interpretation: string;
   sourceIds: string[];
+  directness?: 'direct' | 'indirect';
 }
 
 export interface EvidenceMapNode {
@@ -70,6 +126,7 @@ export interface InvestigationReport {
     subtopics: string[];
   };
   assessment: AssessmentLabel;
+  evidenceClassification?: EvidenceClassification;
   assessmentRationale: string;
   sections: {
     directAnswer: string;
@@ -101,6 +158,11 @@ export interface SearchSourceItem {
   publicationDate: string | null;
   snippet: string;
   relevanceNote: string;
+  publisher?: string;
+  doi?: string | null;
+  reliabilityTier?: ReliabilityTier;
+  verificationStatus?: VerificationStatus;
+  contentAccessLevel?: ContentAccessLevel;
 }
 
 export interface WebSearchResponse {

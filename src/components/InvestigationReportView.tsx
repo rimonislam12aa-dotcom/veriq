@@ -272,7 +272,17 @@ export const InvestigationReportView: React.FC<InvestigationReportViewProps> = (
               <h2 className="text-lg sm:text-xl font-bold text-[#101B33]">
                 {reportT.assessments[report.assessment]}
               </h2>
-              <span className="text-xs font-mono text-slate-600">{report.assessment}</span>
+              <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-slate-600">
+                <span>{report.assessment}</span>
+                {report.evidenceClassification && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-sans font-semibold text-[#0D8A7E]">
+                      {reportT.evidenceClassifications[report.evidenceClassification]}
+                    </span>
+                  </>
+                )}
+              </div>
             </div>
             <p className="mt-2 text-sm sm:text-base text-[#101B33] leading-relaxed">
               {report.assessmentRationale}
@@ -349,9 +359,18 @@ export const InvestigationReportView: React.FC<InvestigationReportViewProps> = (
                         : 'bg-[#F2F5F9] border-slate-200 hover:border-slate-300'
                     }`}
                   >
-                    <h3 className="text-sm sm:text-base font-semibold text-[#101B33]">
-                      {item.claim}
-                    </h3>
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="text-sm sm:text-base font-semibold text-[#101B33]">
+                        {item.claim}
+                      </h3>
+                      {item.directness && (
+                        <span className="text-[11px] font-medium text-slate-500 shrink-0">
+                          {item.directness === 'direct'
+                            ? reportT.report.directEvidenceLabel
+                            : reportT.report.indirectEvidenceLabel}
+                        </span>
+                      )}
+                    </div>
                     <div className="mt-2 space-y-1.5 text-sm leading-relaxed">
                       <p className="text-[#101B33]">
                         <span className="font-semibold text-xs uppercase tracking-wide text-[#0D8A7E] mr-1.5">
@@ -418,9 +437,18 @@ export const InvestigationReportView: React.FC<InvestigationReportViewProps> = (
                         : 'bg-[#F2F5F9] border-slate-200 hover:border-slate-300'
                     }`}
                   >
-                    <h3 className="text-sm sm:text-base font-semibold text-[#101B33]">
-                      {item.claim}
-                    </h3>
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="text-sm sm:text-base font-semibold text-[#101B33]">
+                        {item.claim}
+                      </h3>
+                      {item.directness && (
+                        <span className="text-[11px] font-medium text-slate-500 shrink-0">
+                          {item.directness === 'direct'
+                            ? reportT.report.directEvidenceLabel
+                            : reportT.report.indirectEvidenceLabel}
+                        </span>
+                      )}
+                    </div>
                     <div className="mt-2 space-y-1.5 text-sm leading-relaxed">
                       <p className="text-[#101B33]">
                         <span className="font-semibold text-xs uppercase tracking-wide text-[#9A6700] mr-1.5">
@@ -520,14 +548,57 @@ export const InvestigationReportView: React.FC<InvestigationReportViewProps> = (
                       {reportT.categories[src.category]}
                     </span>
                     <span aria-hidden="true">·</span>
-                    <span>{src.domain}</span>
+                    <span>{src.publisher || src.domain}</span>
                     <span aria-hidden="true">·</span>
                     <span>{src.publicationDate ?? reportT.report.dateNotSpecified}</span>
+                    {src.doi && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono text-slate-600">DOI: {src.doi}</span>
+                      </>
+                    )}
+                    {src.verificationStatus && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span
+                          className={`font-medium ${
+                            src.verificationStatus === 'verified_metadata'
+                              ? 'text-[#0D8A7E]'
+                              : src.verificationStatus === 'metadata_mismatch' ||
+                                  src.verificationStatus === 'verification_failed'
+                                ? 'text-red-700'
+                                : 'text-slate-600'
+                          }`}
+                        >
+                          {reportT.verificationStatuses[src.verificationStatus]}
+                        </span>
+                      </>
+                    )}
+                    {src.contentAccessLevel && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-slate-600">
+                          {reportT.accessLevels[src.contentAccessLevel]}
+                        </span>
+                      </>
+                    )}
                   </div>
 
                   <h3 className="mt-1.5 text-base font-bold text-[#101B33]">
                     {src.originalTitle}
                   </h3>
+
+                  {(src.reliabilityTier || src.studyType || src.authors?.length) && (
+                    <p className="mt-1 text-xs text-slate-500">
+                      {[
+                        src.reliabilityTier ? reportT.priorityTiers[src.reliabilityTier] : null,
+                        src.studyType ? reportT.studyTypes[src.studyType] : null,
+                        src.authors?.length ? src.authors.slice(0, 3).join(', ') : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                  )}
 
                   <div className="mt-3 grid grid-cols-1 md:grid-cols-3 gap-3 text-sm">
                     <div>
@@ -555,6 +626,12 @@ export const InvestigationReportView: React.FC<InvestigationReportViewProps> = (
                       </p>
                     </div>
                   </div>
+
+                  {(src.verificationNote || (src.limitations && src.limitations.length > 0)) && (
+                    <p className="mt-2.5 text-xs text-amber-800 bg-amber-50/70 border border-amber-200/80 rounded px-2.5 py-1.5">
+                      {[src.verificationNote, ...(src.limitations ?? [])].filter(Boolean).join(' ')}
+                    </p>
+                  )}
 
                   {isSafeExternalUrl(src.url) && (
                     <div className="mt-3 pt-2.5 border-t border-slate-100">

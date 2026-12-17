@@ -117,9 +117,27 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = ({
                     {t.categories[src.category] ?? src.category}
                   </span>
                   <span aria-hidden="true">·</span>
-                  <span>{src.domain}</span>
+                  <span>{src.publisher || src.domain}</span>
                   <span aria-hidden="true">·</span>
                   <span>{src.publicationDate ?? t.report.dateNotSpecified}</span>
+                  {src.doi && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono">DOI: {src.doi}</span>
+                    </>
+                  )}
+                  {src.verificationStatus && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{t.verificationStatuses[src.verificationStatus]}</span>
+                    </>
+                  )}
+                  {src.contentAccessLevel && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{t.accessLevels[src.contentAccessLevel]}</span>
+                    </>
+                  )}
                 </div>
 
                 <h3 className="mt-1.5 text-base font-semibold text-[#101B33]">

@@ -25,16 +25,20 @@ import {
   buildAdaptiveCounterQuery,
   buildQueryProfile,
   classifyQueryIntent,
+  deduplicateCandidates,
   extractDomain,
   inferSourceCategoryHint,
   isValidPublicHttpUrl,
   sanitizeCounterQueryForIntent,
+  scoreCandidateRelevance,
   selectRelevantSources,
   verifyPublicationDateAgainstSource,
   type QueryIntent,
   type RawRetrievedCandidate,
   type RawRetrievedSource,
 } from './searchQuality.js';
+import { verifySourcesMetadataBatch } from './doiVerifier.js';
+import { safeServerFetch, VERIQ_CRAWLER_USER_AGENT } from './robotsCompliance.js';
 import type { Language, SearchSourceItem, SourceCategory, WebSearchResponse } from '../src/types/veriq.js';
 
 export type { RawRetrievedSource } from './searchQuality.js';
@@ -89,22 +93,15 @@ function extractLocalEnglishKeywords(query: string, maxTerms = 7): string {
   return cleaned.slice(0, maxTerms).join(' ');
 }
 
-async function fetchWithTimeout(url: string, timeoutMs = 4500): Promise<Response | null> {
-  if (!isValidPublicHttpUrl(url)) return null;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      headers: { 'User-Agent': USER_AGENT },
-      signal: controller.signal,
-    });
-    if (!res.ok) return null;
-    return res;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
+async function safeFetchText(url: string, timeoutMs = 4500): Promise<string | null> {
+  const res = await safeServerFetch(url, {
+    timeoutMs,
+    maxBytes: 2 * 1024 * 1024,
+    enforceRobots: true,
+    headers: { 'User-Agent': VERIQ_CRAWLER_USER_AGENT || USER_AGENT },
+  });
+  if (!res.ok || res.blockedReason) return null;
+  return res.bodyText;
 }
 
 function reconstructOpenAlexAbstract(inverted?: Record<string, number[]> | null): string {
@@ -129,10 +126,10 @@ async function searchOpenAlex(query: string, limit = 6): Promise<RawRetrievedCan
   const url = `https://api.openalex.org/works?search=${encodeURIComponent(
     query
   )}&per-page=${limit}&sort=relevance_score:desc`;
-  const res = await fetchWithTimeout(url, 5000);
-  if (!res) return [];
+  const bodyText = await safeFetchText(url, 5000);
+  if (bodyText === null) return [];
   try {
-    const data = (await res.json()) as {
+    const data = JSON.parse(bodyText) as {
       results?: Array<{
         id?: string;
         doi?: string;
@@ -141,6 +138,7 @@ async function searchOpenAlex(query: string, limit = 6): Promise<RawRetrievedCan
         cited_by_count?: number;
         is_retracted?: boolean;
         type?: string;
+        authorships?: Array<{ author?: { display_name?: string } }>;
         abstract_inverted_index?: Record<string, number[]>;
         primary_location?: {
           landing_page_url?: string;
@@ -155,12 +153,18 @@ async function searchOpenAlex(query: string, limit = 6): Promise<RawRetrievedCan
       if (!targetUrl || !isValidPublicHttpUrl(targetUrl) || !work.title) continue;
       const abstractText = reconstructOpenAlexAbstract(work.abstract_inverted_index);
       const journal = work.primary_location?.source?.display_name || 'Academic Journal';
+      const authors = (work.authorships ?? [])
+        .map((a) => a.author?.display_name?.trim() || '')
+        .filter(Boolean)
+        .slice(0, 8);
       const citations =
         typeof work.cited_by_count === 'number' ? `Cited by ${work.cited_by_count}` : '';
       items.push({
         id: '',
         channel: 'OpenAlex',
         doi: work.doi ?? null,
+        ...(authors.length > 0 ? { authors } : {}),
+        ...(work.type ? { publicationType: work.type } : {}),
         hasAbstract: Boolean(abstractText),
         citationCount: work.cited_by_count,
         isRetracted: Boolean(work.is_retracted),
@@ -191,10 +195,10 @@ async function searchCrossRef(query: string, limit = 5): Promise<RawRetrievedCan
   const url = `https://api.crossref.org/works?query=${encodeURIComponent(
     query
   )}&rows=${limit}&sort=relevance&order=desc`;
-  const res = await fetchWithTimeout(url, 5000);
-  if (!res) return [];
+  const bodyText = await safeFetchText(url, 5000);
+  if (bodyText === null) return [];
   try {
-    const data = (await res.json()) as {
+    const data = JSON.parse(bodyText) as {
       message?: {
         items?: Array<{
           DOI?: string;
@@ -203,6 +207,7 @@ async function searchCrossRef(query: string, limit = 5): Promise<RawRetrievedCan
           title?: string[];
           publisher?: string;
           'container-title'?: string[];
+          author?: Array<{ given?: string; family?: string; name?: string }>;
           published?: { 'date-parts'?: number[][] };
           abstract?: string;
         }>;
@@ -217,11 +222,17 @@ async function searchCrossRef(query: string, limit = 5): Promise<RawRetrievedCan
       const dateParts = work.published?.['date-parts']?.[0];
       const pubDate = dateParts ? dateParts.join('-') : null;
       const venue = work['container-title']?.[0] || work.publisher || 'CrossRef Scholarly Index';
+      const authors = (work.author ?? [])
+        .map((a) => [a.given, a.family].filter(Boolean).join(' ').trim() || a.name?.trim() || '')
+        .filter(Boolean)
+        .slice(0, 8);
       const cleanAbstract = (work.abstract || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
       items.push({
         id: '',
         channel: 'CrossRef',
         doi: work.DOI ?? null,
+        ...(authors.length > 0 ? { authors } : {}),
+        ...(work.type ? { publicationType: work.type } : {}),
         hasAbstract: Boolean(cleanAbstract),
         workType: work.type,
         originalTitle: title.trim(),
@@ -273,11 +284,10 @@ async function searchGoogleNewsRss(
   }
 
   const url = `https://news.google.com/rss/search?${params}`;
-  const res = await fetchWithTimeout(url, 5000);
-  if (!res) return [];
+  const xml = await safeFetchText(url, 5000);
+  if (xml === null) return [];
 
   try {
-    const xml = await res.text();
     const itemMatches = xml.match(/<item>[\s\S]*?<\/item>/g) ?? [];
     const results: RawRetrievedCandidate[] = [];
 
@@ -336,11 +346,11 @@ async function searchWikipedia(
   const url = `https://${host}/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
     query
   )}&gsrlimit=${limit}&prop=extracts|info&exintro=1&explaintext=1&exchars=750&inprop=url&format=json`;
-  const res = await fetchWithTimeout(url, 4500);
-  if (!res) return [];
+  const bodyText = await safeFetchText(url, 4500);
+  if (bodyText === null) return [];
 
   try {
-    const data = (await res.json()) as {
+    const data = JSON.parse(bodyText) as {
       query?: {
         pages?: Record<
           string,
@@ -612,7 +622,23 @@ export async function runDualGroundedSearch(
       ...corpusRes.candidates,
     ];
 
-    const selection = selectRelevantSources(rawCandidates, queryProfile, {
+    // Deduplicate first, identify accepted DOI-bearing candidates, verify against Crossref, then finalize selection
+    const { unique: dedupedCandidates } = deduplicateCandidates(rawCandidates);
+    const relevantDoiUrls = new Set(
+      dedupedCandidates
+        .filter((c) => Boolean(c.doi) && scoreCandidateRelevance(c, queryProfile).accepted)
+        .slice(0, 6)
+        .map((c) => c.url)
+    );
+    const verifiedCandidates = await Promise.all(
+      dedupedCandidates.map(async (c) => {
+        if (!relevantDoiUrls.has(c.url)) return c;
+        const [verified] = await verifySourcesMetadataBatch([c], { maxLookups: 1 });
+        return verified;
+      })
+    );
+
+    const selection = selectRelevantSources(verifiedCandidates, queryProfile, {
       maxSources: 10,
     });
 
@@ -789,6 +815,11 @@ CRITICAL: Do NOT invent new source IDs or modify original titles/URLs.`,
         publicationDate: verifyPublicationDateAgainstSource(ann?.publicationDate, raw),
         snippet: ann?.snippet ?? raw.extractedText.slice(0, 260),
         relevanceNote: ann?.relevanceNote ?? '',
+        ...(raw.publisher ? { publisher: raw.publisher } : {}),
+        ...(raw.doi ? { doi: raw.doi } : {}),
+        ...(raw.reliabilityTier ? { reliabilityTier: raw.reliabilityTier } : {}),
+        ...(raw.verificationStatus ? { verificationStatus: raw.verificationStatus } : {}),
+        ...(raw.contentAccessLevel ? { contentAccessLevel: raw.contentAccessLevel } : {}),
       };
     });
 

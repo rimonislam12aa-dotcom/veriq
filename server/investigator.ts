@@ -18,6 +18,10 @@ import {
   detectLikelySyndicationClusters,
   verifyPublicationDateAgainstSource,
 } from './searchQuality.js';
+import {
+  calibrateEvidenceClassification,
+  evaluateSourceReliability,
+} from './sourceReliability.js';
 import type {
   AssessmentLabel,
   AssistantMessage,
@@ -55,6 +59,8 @@ export function buildEvidenceIntegrityBrief(bundle: GroundedSearchBundle): strin
   const missingDates: string[] = [];
   const snippetOnlyIds: string[] = [];
   const corpusIds: string[] = [];
+  const doiIssues: string[] = [];
+  const lowCredibilityIds: string[] = [];
 
   for (const s of bundle.sources) {
     categoryCounts.set(s.categoryHint, (categoryCounts.get(s.categoryHint) ?? 0) + 1);
@@ -65,9 +71,17 @@ export function buildEvidenceIntegrityBrief(bundle: GroundedSearchBundle): strin
     if (
       s.url.includes('news.google.com/rss/articles') ||
       s.corpusMetadata?.contentDepth === 'snippet' ||
+      s.contentAccessLevel === 'Snippet Only' ||
+      s.contentAccessLevel === 'Metadata Only' ||
       s.extractedText.length < 180
     ) {
       snippetOnlyIds.push(s.id);
+    }
+    if (s.verificationStatus === 'metadata_mismatch' || s.verificationStatus === 'verification_failed') {
+      doiIssues.push(`${s.id} (${s.verificationStatus}: ${s.verificationNote || 'DOI verification caveat'})`);
+    }
+    if (s.reliabilityTier === 'priority_4_other') {
+      lowCredibilityIds.push(s.id);
     }
   }
 
@@ -97,7 +111,13 @@ export function buildEvidenceIntegrityBrief(bundle: GroundedSearchBundle): strin
     lines.push(`- Missing Publication Dates (keep null unless stated in text): ${missingDates.join(', ')}`);
   }
   if (snippetOnlyIds.length > 0) {
-    lines.push(`- Snippet/Summary-Only Sources (full article body not retrieved): ${snippetOnlyIds.join(', ')}`);
+    lines.push(`- Snippet/Summary-Only Sources (full article body not retrieved; DO NOT claim full paper/article was reviewed): ${snippetOnlyIds.join(', ')}`);
+  }
+  if (doiIssues.length > 0) {
+    lines.push(`- DOI / Metadata Verification Warnings (DO NOT cite as confirmed authoritative studies): ${doiIssues.join('; ')}`);
+  }
+  if (lowCredibilityIds.length > 0) {
+    lines.push(`- Lower-Priority General/Blog/Reference Sources (must NOT be weighted equal to peer-reviewed/institutional evidence): ${lowCredibilityIds.join(', ')}`);
   }
   if (unavailableChannels.length > 0) {
     lines.push(`- Institutional Channels Unavailable/Limited During This Query: ${unavailableChannels.join(', ')}`);
@@ -212,16 +232,27 @@ export async function runEvidenceInvestigationWithMeta(
             s.corpusMetadata.publicationDateSource ?? 'None'
           })`
         : ' | Origin: Live External Search';
-      return `[${s.id}] Original Title: "${s.originalTitle}" | Publisher: ${s.publisher ?? s.domain} | Domain: ${s.domain} | Category Hint: ${s.categoryHint}${originInfo} | Publication Date: ${
-        s.publicationDate ?? 'Not specified'
-      } | URL: ${s.url}\nExtracted Evidence: ${s.extractedText}`;
+      const metaBits = [
+        s.doi ? `DOI: ${s.doi}` : null,
+        s.authors?.length ? `Authors: ${s.authors.slice(0, 4).join(', ')}` : null,
+        s.reliabilityTier ? `Priority Tier: ${s.reliabilityTier}` : null,
+        s.verificationStatus ? `Verification: ${s.verificationStatus}` : null,
+        s.contentAccessLevel ? `Access Level: ${s.contentAccessLevel}` : null,
+        s.studyType ? `Study/Doc Type: ${s.studyType}` : null,
+        s.evidenceNature ? `Nature: ${s.evidenceNature}` : null,
+      ]
+        .filter(Boolean)
+        .join(' | ');
+      return `[${s.id}] Original Title: "${s.originalTitle}" | Publisher: ${s.publisher ?? s.domain} | Domain: ${s.domain} | Category Hint: ${s.categoryHint}${
+        metaBits ? ` | ${metaBits}` : ''
+      }${originInfo} | Publication Date: ${s.publicationDate ?? 'Not specified'} | URL: ${s.url}\nExtracted Evidence: ${s.extractedText}`;
     })
     .join('\n\n');
 
   const evidenceIntegrityBrief = buildEvidenceIntegrityBrief(bundle);
 
   const synthesisPrompt = `You are VERIQ, an independent Evidence Investigation & Fact Verification Engine.
-Core Philosophy: Evidence before conclusions. Never fabricate sources, URLs, publication dates, authors, DOIs, statistics, or quotations. Distinguish retrieved facts from AI interpretation. Show uncertainty honestly.
+Core Philosophy: Evidence before conclusions. Never fabricate sources, URLs, publication dates, authors, DOIs, statistics, or quotations. Distinguish retrieved facts from AI interpretation. Preserve scientific qualifications, correlation-vs-causation boundaries, and uncertainty honestly.
 
 USER QUESTION / CLAIM:
 "${query}"
@@ -248,12 +279,12 @@ INSTRUCTIONS FOR STRUCTURED 8-STEP INVESTIGATION:
    - "Mixed Evidence"
    - "Not Sufficiently Supported"
    - "Contradicted by Available Evidence"
-   (If NO sources were retrieved, only 1 source exists, evidence is snippet-only/unverified, or evidence comes solely from unverified Internal Crawler Corpus documents, you MUST NOT choose "Strongly Supported". Never treat multiple news outlets repeating the same announcement as independent verification.)
-3. Section A (directAnswer): Concise, balanced direct answer grounded strictly in retrieved evidence. Explicitly distinguish verified institutional/statistical facts, peer-reviewed academic findings, reported media claims, and indexed Internal Crawler Corpus documents.
-4. Section B (supportingEvidence): 2-5 distinct findings supporting the claim. For each, separate "sourceFinding" (what retrieved sources actually report, noting whether it is an official indicator, academic study, media claim, or internal crawler-corpus document) from "interpretation" (analytical implication), and cite exact "sourceIds" from [${Array.from(validSourceIds).join(', ')}].
-5. Section C (contradictingEvidence): 2-5 distinct contradicting findings, counter-evidence, policy implementation gaps, methodological limitations, or caveats. Separate "sourceFinding" from "interpretation", citing exact "sourceIds". If sources did not address a key counter-aspect, explicitly note that gap.
-6. Section D (sourceAnalysis): Evaluate EVERY retrieved source ID in [${Array.from(validSourceIds).join(', ')}]. Assign category, publicationDate (ONLY if explicitly present in retrieved publication metadata/content, else null — NEVER guess and NEVER use crawl/retrieved timestamps as publication dates), relevantFinding, authorityAssessment (explicitly note when a source is an unverified Internal Crawler Corpus document rather than live authoritative confirmation), methodologyNote (mentioning snippet-only vs full abstract/data and crawler-corpus origin where applicable), and evidenceRole ("supporting" | "contradicting" | "mixed" | "context").
-7. Section E (evidenceAssessment): Evaluate strength, limitations (including any missing dates, snippet-only RSS/corpus limits, or unavailable institutional channels), sourceIndependence (explicitly state whether news outlets appear to report the same underlying announcement vs independent confirmation, and distinguish crawler-corpus archive items from live external evidence), agreementAndDisagreement, and 2-4 concrete unresolvedQuestions.
+   (If NO sources were retrieved, only 1 source exists, evidence is snippet-only/unverified, or evidence comes solely from unverified Internal Crawler Corpus documents, you MUST NOT choose "Strongly Supported". Never treat multiple news outlets repeating the same announcement as independent verification. Never treat observational correlation as proven causation.)
+3. Section A (directAnswer): Concise, balanced direct answer grounded strictly in retrieved evidence. Explicitly distinguish verified institutional/statistical facts, peer-reviewed academic findings, secondary media reporting, and indexed Internal Crawler Corpus documents. Accurately disclose when only abstracts or snippets were reviewed vs full text.
+4. Section B (supportingEvidence): 2-5 distinct findings supporting the claim. For each, separate "sourceFinding" (what retrieved sources actually report, preserving sample/study qualifications and correlation-vs-causation limits) from "interpretation" (analytical implication), tag "directness" ("direct" vs "indirect"), and cite exact "sourceIds" from [${Array.from(validSourceIds).join(', ')}].
+5. Section C (contradictingEvidence): 2-5 distinct contradicting findings, counter-evidence, policy implementation gaps, methodological limitations, or caveats. Separate "sourceFinding" from "interpretation", tag "directness" ("direct" vs "indirect"), citing exact "sourceIds". If sources did not address a key counter-aspect, explicitly note that gap.
+6. Section D (sourceAnalysis): Evaluate EVERY retrieved source ID in [${Array.from(validSourceIds).join(', ')}]. Assign category, publicationDate (ONLY if explicitly present in retrieved publication metadata/content, else null — NEVER guess and NEVER use crawl/retrieved timestamps as publication dates), relevantFinding, authorityAssessment (explicitly distinguish primary/peer-reviewed evidence from secondary news reporting, flag any DOI verification warnings or unverified Internal Crawler Corpus status), methodologyNote (explicitly state whether only abstract/snippet/metadata or full text was reviewed and note study methodology), and evidenceRole ("supporting" | "contradicting" | "mixed" | "context").
+7. Section E (evidenceAssessment): Evaluate strength, limitations (including any missing dates, abstract-only/snippet-only access limits, study design limits, or unavailable institutional channels), sourceIndependence (explicitly state whether news outlets appear to report the same underlying announcement vs independent confirmation, and distinguish crawler-corpus archive items from live external evidence), agreementAndDisagreement, and 2-4 concrete unresolvedQuestions.
 8. Section F (finalAssessment): Balanced final conclusion reflecting "Evidence before conclusions" and transparent uncertainty.
 9. Evidence Map: Create nodes (1 "main_claim" node, 2-4 "supporting" nodes, 2-4 "contradicting" nodes, 1-3 "research" nodes, 1-2 "unresolved" nodes) and edges connecting them strictly based on the investigated evidence (no unsupported links).
 10. Process Trace: Briefly summarize the 8 investigation steps actually performed for this query in ${targetLangName}.`;
@@ -291,6 +322,7 @@ INSTRUCTIONS FOR STRUCTURED 8-STEP INVESTIGATION:
                 claim: { type: Type.STRING },
                 sourceFinding: { type: Type.STRING },
                 interpretation: { type: Type.STRING },
+                directness: { type: Type.STRING, enum: ['direct', 'indirect'] },
                 sourceIds: { type: Type.ARRAY, items: { type: Type.STRING } },
               },
               required: ['id', 'claim', 'sourceFinding', 'interpretation', 'sourceIds'],
@@ -305,6 +337,7 @@ INSTRUCTIONS FOR STRUCTURED 8-STEP INVESTIGATION:
                 claim: { type: Type.STRING },
                 sourceFinding: { type: Type.STRING },
                 interpretation: { type: Type.STRING },
+                directness: { type: Type.STRING, enum: ['direct', 'indirect'] },
                 sourceIds: { type: Type.ARRAY, items: { type: Type.STRING } },
               },
               required: ['id', 'claim', 'sourceFinding', 'interpretation', 'sourceIds'],
@@ -464,6 +497,22 @@ INSTRUCTIONS FOR STRUCTURED 8-STEP INVESTIGATION:
   const verifiedSources: VerifiedSource[] = bundle.sources.map((raw) => {
     const ev = evalMap.get(raw.id);
     const isCorpus = Boolean(raw.corpusMetadata?.isInternalCorpus);
+    const reliability = evaluateSourceReliability({
+      url: raw.url,
+      domain: raw.domain,
+      channel: isCorpus ? 'Crawler Corpus' : 'OpenAlex',
+      categoryHint: ev?.category ?? raw.categoryHint,
+      originalTitle: raw.originalTitle,
+      extractedText: raw.extractedText,
+      publisher: raw.publisher,
+      doi: raw.doi,
+      workType: raw.publicationType,
+      verificationStatus: raw.verificationStatus,
+      verificationNote: raw.verificationNote,
+      isInternalCorpus: isCorpus,
+      corpusContentDepth: raw.corpusMetadata?.contentDepth,
+    });
+    const contentAccessLevel = raw.contentAccessLevel ?? reliability.contentAccessLevel;
     return {
       id: raw.id,
       originalTitle: raw.originalTitle,
@@ -481,8 +530,22 @@ INSTRUCTIONS FOR STRUCTURED 8-STEP INVESTIGATION:
         ev?.methodologyNote ||
         (isCorpus
           ? `Retrieved from internal crawler corpus (${raw.corpusMetadata?.contentDepth ?? 'full_text'}); requires independent verification.`
-          : ''),
+          : `${contentAccessLevel}`),
       evidenceRole: ev?.evidenceRole ?? 'context',
+      ...(raw.publisher ? { publisher: raw.publisher } : {}),
+      ...(raw.doi ? { doi: raw.doi } : {}),
+      ...(raw.authors?.length ? { authors: raw.authors } : {}),
+      reliabilityTier: raw.reliabilityTier ?? reliability.reliabilityTier,
+      verificationStatus: raw.verificationStatus ?? reliability.verificationStatus,
+      ...(raw.verificationNote ? { verificationNote: raw.verificationNote } : {}),
+      contentAccessLevel,
+      evidenceNature: raw.evidenceNature ?? reliability.evidenceNature,
+      studyType: raw.studyType ?? reliability.studyType,
+      ...(raw.limitations?.length
+        ? { limitations: raw.limitations }
+        : reliability.warnings.length > 0
+          ? { limitations: reliability.warnings }
+          : {}),
     };
   });
 
@@ -491,6 +554,7 @@ INSTRUCTIONS FOR STRUCTURED 8-STEP INVESTIGATION:
     claim: item.claim ?? '',
     sourceFinding: item.sourceFinding ?? '',
     interpretation: item.interpretation ?? '',
+    directness: item.directness === 'indirect' ? 'indirect' : 'direct',
     sourceIds: sanitizeSourceIds(item.sourceIds, validSourceIds),
   }));
 
@@ -499,6 +563,7 @@ INSTRUCTIONS FOR STRUCTURED 8-STEP INVESTIGATION:
     claim: item.claim ?? '',
     sourceFinding: item.sourceFinding ?? '',
     interpretation: item.interpretation ?? '',
+    directness: item.directness === 'indirect' ? 'indirect' : 'direct',
     sourceIds: sanitizeSourceIds(item.sourceIds, validSourceIds),
   }));
 
@@ -515,11 +580,20 @@ INSTRUCTIONS FOR STRUCTURED 8-STEP INVESTIGATION:
     (edge) => validNodeIds.has(edge.from) && validNodeIds.has(edge.to)
   );
 
-  // Calibrate assessment deterministically against retrieved source count & independence
+  // Calibrate qualitative assessment AND 5-tier research EvidenceClassification deterministically
   const finalAssessmentLabel = calibrateAssessmentLabel(
     parsed.assessment,
     verifiedSources,
     bundle
+  );
+  const clusters = detectLikelySyndicationClusters(bundle.sources);
+  const clusteredIds = new Set(clusters.flatMap((c) => c.sourceIds));
+  const independentSourceCount =
+    verifiedSources.length - clusteredIds.size + clusters.length;
+  const evidenceClassification = calibrateEvidenceClassification(
+    finalAssessmentLabel,
+    verifiedSources,
+    independentSourceCount
   );
 
   const finalReport: InvestigationReport = {
@@ -535,6 +609,7 @@ INSTRUCTIONS FOR STRUCTURED 8-STEP INVESTIGATION:
       subtopics: [],
     },
     assessment: finalAssessmentLabel,
+    evidenceClassification,
     assessmentRationale: parsed.assessmentRationale ?? '',
     sections: {
       directAnswer: parsed.directAnswer ?? '',
@@ -769,8 +844,18 @@ export async function answerAssistantFollowUp(
             : s.publisher || s.domain,
           methodologyNote: isCorpus
             ? `Retrieved from internal crawler corpus (${s.corpusMetadata?.contentDepth ?? 'full_text'}) during follow-up research; requires independent verification.`
-            : 'Additional source retrieved during follow-up research.',
+            : `${s.contentAccessLevel ?? 'Abstract Reviewed'} during follow-up research.`,
           evidenceRole: 'context',
+          ...(s.publisher ? { publisher: s.publisher } : {}),
+          ...(s.doi ? { doi: s.doi } : {}),
+          ...(s.authors?.length ? { authors: s.authors } : {}),
+          ...(s.reliabilityTier ? { reliabilityTier: s.reliabilityTier } : {}),
+          ...(s.verificationStatus ? { verificationStatus: s.verificationStatus } : {}),
+          ...(s.verificationNote ? { verificationNote: s.verificationNote } : {}),
+          ...(s.contentAccessLevel ? { contentAccessLevel: s.contentAccessLevel } : {}),
+          ...(s.evidenceNature ? { evidenceNature: s.evidenceNature } : {}),
+          ...(s.studyType ? { studyType: s.studyType } : {}),
+          ...(s.limitations?.length ? { limitations: s.limitations } : {}),
         });
         if (additionalSources.length >= 5) break;
       }

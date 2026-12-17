@@ -1,4 +1,13 @@
-import type { Language, SourceCategory } from '../src/types/veriq.js';
+import type {
+  ContentAccessLevel,
+  EvidenceNature,
+  Language,
+  ReliabilityTier,
+  SourceCategory,
+  StudyType,
+  VerificationStatus,
+} from '../src/types/veriq.js';
+import { evaluateSourceReliability } from './sourceReliability.js';
 
 export type QueryIntent =
   | 'policy_governance'
@@ -44,12 +53,22 @@ export interface RawRetrievedSource {
   publicationDate: string | null;
   publisher?: string;
   extractedText: string;
+  doi?: string | null;
+  authors?: string[];
+  publicationType?: string;
+  reliabilityTier?: ReliabilityTier;
+  reliabilityScore?: number;
+  verificationStatus?: VerificationStatus;
+  verificationNote?: string;
+  contentAccessLevel?: ContentAccessLevel;
+  evidenceNature?: EvidenceNature;
+  studyType?: StudyType;
+  limitations?: string[];
   corpusMetadata?: CorpusSourceMetadata;
 }
 
 export interface RawRetrievedCandidate extends RawRetrievedSource {
   channel: RetrievalChannel;
-  doi?: string | null;
   hasAbstract?: boolean;
   citationCount?: number;
   isRetracted?: boolean;
@@ -309,12 +328,35 @@ const THINK_TANK_DOMAINS = [
   'bruegel.org',
 ];
 
+const LOW_CREDIBILITY_HOST_SUFFIXES = [
+  'medium.com',
+  'substack.com',
+  'blogspot.com',
+  'wordpress.com',
+  'tumblr.com',
+  'reddit.com',
+  'quora.com',
+  'facebook.com',
+  'fb.com',
+  'x.com',
+  'twitter.com',
+  'instagram.com',
+  'tiktok.com',
+  'youtube.com',
+  'youtu.be',
+];
+
 export function inferSourceCategoryHint(
   domain: string,
   channel: RetrievalChannel,
   fallback: SourceCategory = 'Other Web Source'
 ): SourceCategory {
   const lower = domain.toLowerCase();
+  if (
+    LOW_CREDIBILITY_HOST_SUFFIXES.some((d) => lower === d || lower.endsWith(`.${d}`))
+  ) {
+    return 'Other Web Source';
+  }
   if (
     channel === 'PubMed' ||
     channel === 'DOAJ' ||
@@ -712,6 +754,16 @@ function mergeCandidatePair(
     publicationDate: primary.publicationDate ?? secondary.publicationDate,
     publisher: primary.publisher || secondary.publisher,
     doi: primary.doi || secondary.doi || extractCanonicalDoi(secondary.url, secondary.doi),
+    authors: primary.authors?.length ? primary.authors : secondary.authors,
+    publicationType: primary.publicationType || secondary.publicationType,
+    verificationStatus: primary.verificationStatus ?? secondary.verificationStatus,
+    verificationNote: primary.verificationNote ?? secondary.verificationNote,
+    reliabilityTier: primary.reliabilityTier ?? secondary.reliabilityTier,
+    reliabilityScore: primary.reliabilityScore ?? secondary.reliabilityScore,
+    contentAccessLevel: primary.contentAccessLevel ?? secondary.contentAccessLevel,
+    evidenceNature: primary.evidenceNature ?? secondary.evidenceNature,
+    studyType: primary.studyType ?? secondary.studyType,
+    limitations: primary.limitations ?? secondary.limitations,
     hasAbstract: Boolean(primary.hasAbstract || secondary.hasAbstract),
     citationCount: primary.citationCount ?? secondary.citationCount,
     corpusMetadata: primary.channel === 'Crawler Corpus' ? primary.corpusMetadata : undefined,
@@ -954,6 +1006,45 @@ export function scoreCandidateRelevance(
     }
   }
 
+  const reliability = evaluateSourceReliability({
+    url: candidate.url,
+    domain: candidate.domain,
+    channel: candidate.channel,
+    categoryHint: candidate.categoryHint,
+    originalTitle: candidate.originalTitle,
+    extractedText: candidate.extractedText,
+    publisher: candidate.publisher,
+    doi: candidate.doi,
+    hasAbstract: candidate.hasAbstract,
+    workType: candidate.workType ?? candidate.publicationType,
+    isRetracted: candidate.isRetracted,
+    verificationStatus: candidate.verificationStatus,
+    verificationNote: candidate.verificationNote,
+    isInternalCorpus: Boolean(candidate.corpusMetadata?.isInternalCorpus),
+    corpusContentDepth: candidate.corpusMetadata?.contentDepth,
+  });
+
+  if (candidate.verificationStatus === 'verified_metadata') {
+    score += 4;
+    reasons.push('doi_metadata_verified');
+  } else if (candidate.verificationStatus === 'metadata_mismatch') {
+    score -= 12;
+    reasons.push('doi_metadata_mismatch');
+  } else if (candidate.verificationStatus === 'verification_failed') {
+    score -= 16;
+    reasons.push('doi_verification_failed');
+  }
+
+  if (reliability.hasPredatoryOrUnverifiableCue) {
+    score -= 14;
+    reasons.push('predatory_or_unverifiable_cue');
+  }
+
+  if (reliability.isLowCredibilityHost && candidate.domain !== 'youtu.be' && candidate.domain !== 'youtube.com') {
+    score -= 12;
+    reasons.push('low_credibility_host_penalty');
+  }
+
   if (candidate.domain === 'youtu.be' || candidate.domain === 'youtube.com') {
     score -= 10;
     reasons.push('video_link_penalty');
@@ -1172,17 +1263,50 @@ export function selectRelevantSources(
 
   const contributingChannels = Array.from(new Set(chosen.map((c) => c.candidate.channel)));
 
-  const selected: RawRetrievedSource[] = chosen.map((item, idx) => ({
-    id: `S${idx + 1}`,
-    originalTitle: item.candidate.originalTitle,
-    url: item.candidate.url,
-    domain: item.candidate.domain,
-    categoryHint: item.candidate.categoryHint,
-    publicationDate: item.candidate.publicationDate,
-    publisher: item.candidate.publisher,
-    extractedText: item.candidate.extractedText,
-    ...(item.candidate.corpusMetadata ? { corpusMetadata: item.candidate.corpusMetadata } : {}),
-  }));
+  const selected: RawRetrievedSource[] = chosen.map((item, idx) => {
+    const rel = evaluateSourceReliability({
+      url: item.candidate.url,
+      domain: item.candidate.domain,
+      channel: item.candidate.channel,
+      categoryHint: item.candidate.categoryHint,
+      originalTitle: item.candidate.originalTitle,
+      extractedText: item.candidate.extractedText,
+      publisher: item.candidate.publisher,
+      doi: item.candidate.doi,
+      hasAbstract: item.candidate.hasAbstract,
+      workType: item.candidate.workType ?? item.candidate.publicationType,
+      isRetracted: item.candidate.isRetracted,
+      verificationStatus: item.candidate.verificationStatus,
+      verificationNote: item.candidate.verificationNote,
+      isInternalCorpus: Boolean(item.candidate.corpusMetadata?.isInternalCorpus),
+      corpusContentDepth: item.candidate.corpusMetadata?.contentDepth,
+    });
+    const authors = item.candidate.authors ?? item.candidate.corpusMetadata?.authors;
+    return {
+      id: `S${idx + 1}`,
+      originalTitle: item.candidate.originalTitle,
+      url: item.candidate.url,
+      domain: item.candidate.domain,
+      categoryHint: item.candidate.categoryHint,
+      publicationDate: item.candidate.publicationDate,
+      publisher: item.candidate.publisher,
+      extractedText: item.candidate.extractedText,
+      doi: item.candidate.doi ?? extractCanonicalDoi(item.candidate.url, null, item.candidate.extractedText),
+      ...(authors?.length ? { authors } : {}),
+      ...(item.candidate.publicationType || item.candidate.workType
+        ? { publicationType: item.candidate.publicationType ?? item.candidate.workType }
+        : {}),
+      reliabilityTier: item.candidate.reliabilityTier ?? rel.reliabilityTier,
+      reliabilityScore: item.candidate.reliabilityScore ?? rel.reliabilityScore,
+      verificationStatus: item.candidate.verificationStatus ?? rel.verificationStatus,
+      ...(item.candidate.verificationNote ? { verificationNote: item.candidate.verificationNote } : {}),
+      contentAccessLevel: item.candidate.contentAccessLevel ?? rel.contentAccessLevel,
+      evidenceNature: item.candidate.evidenceNature ?? rel.evidenceNature,
+      studyType: item.candidate.studyType ?? rel.studyType,
+      ...(rel.warnings.length > 0 ? { limitations: rel.warnings } : {}),
+      ...(item.candidate.corpusMetadata ? { corpusMetadata: item.candidate.corpusMetadata } : {}),
+    };
+  });
 
   const rejectedCount = scoredBreakdown.filter((s) => !s.accepted).length;
 

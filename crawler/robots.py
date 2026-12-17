@@ -98,9 +98,28 @@ class RobotsPolicy:
                 try:
                     delay_val = float(val)
                     if delay_val >= 0:
-                        current_group.crawl_delay = delay_val
+                        current_group.crawl_delay = min(delay_val, 60.0)
                 except ValueError:
                     pass
+            elif key == 'request-rate':
+                if current_group is None:
+                    continue
+                seen_rule_in_group = True
+                rate_match = re.match(r'^(\d+)\s*/\s*(\d+)([smh]?)$', val.strip(), re.IGNORECASE)
+                if rate_match:
+                    reqs = max(1, int(rate_match.group(1)))
+                    secs = max(1.0, float(rate_match.group(2)))
+                    unit = (rate_match.group(3) or 's').lower()
+                    if unit == 'm':
+                        secs *= 60.0
+                    elif unit == 'h':
+                        secs *= 3600.0
+                    derived = min(60.0, secs / reqs)
+                    current_group.crawl_delay = (
+                        max(current_group.crawl_delay, derived)
+                        if current_group.crawl_delay is not None
+                        else derived
+                    )
 
         return cls(groups=groups)
 
@@ -168,13 +187,30 @@ class RobotsPolicy:
         return max(delays) if delays else None
 
 
-class RobotsPolicyChecker:
-    """Fetches, caches, and enforces per-domain robots.txt permissions and crawl delays safely across threads."""
+DEFAULT_ROBOTS_CACHE_TTL_SEC = 3600.0
+FAIL_CLOSED_ROBOTS_CACHE_TTL_SEC = 300.0
+MAX_ROBOTS_BYTES = 512 * 1024
 
-    def __init__(self, fetcher: Optional[HttpFetcherFn] = None) -> None:
-        self._fetcher = fetcher or (lambda u, t: safe_http_fetch(u, timeout_sec=t))
-        self._policies: dict[str, RobotsPolicy] = {}
+
+class RobotsPolicyChecker:
+    """Fetches, caches (with TTL refresh), and enforces per-domain RFC 9309 robots.txt permissions fail-closed."""
+
+    def __init__(
+        self,
+        fetcher: Optional[HttpFetcherFn] = None,
+        *,
+        cache_ttl_sec: float = DEFAULT_ROBOTS_CACHE_TTL_SEC,
+        fail_closed_ttl_sec: float = FAIL_CLOSED_ROBOTS_CACHE_TTL_SEC,
+        clock_fn=time.monotonic,
+    ) -> None:
+        self._fetcher = fetcher or (lambda u, t: safe_http_fetch(u, timeout_sec=t, max_bytes=MAX_ROBOTS_BYTES))
+        self._cache_ttl_sec = max(1.0, float(cache_ttl_sec))
+        self._fail_closed_ttl_sec = max(1.0, float(fail_closed_ttl_sec))
+        self._clock = clock_fn
+        # origin -> (RobotsPolicy, expires_at_mono, reason)
+        self._policies: dict[str, tuple[RobotsPolicy, float, str]] = {}
         self._last_request_at: dict[str, float] = {}
+        self._decision_log: list[dict[str, object]] = []
         self._lock = threading.Lock()
         self._origin_locks: dict[str, threading.Lock] = {}
         self._host_locks: dict[str, threading.Lock] = {}
@@ -195,55 +231,100 @@ class RobotsPolicyChecker:
                 self._host_locks[host] = lock
             return lock
 
-    def _load_policy(self, origin: str) -> RobotsPolicy:
+    def _canonical_origin(self, url: str) -> str:
+        parsed = urlparse(url)
+        host = (parsed.hostname or '').lower()
+        if ':' in host and not host.startswith('['):
+            host = f'[{host}]'
+        port = f':{parsed.port}' if parsed.port else ''
+        return f'{parsed.scheme}://{host}{port}'
+
+    def _record_decision(self, origin: str, url: str, allowed: bool, reason: str, delay_sec: float) -> None:
+        # Store strictly non-secret URL origin + path without credentials or query tokens
+        parsed = urlparse(url)
+        safe_target = f'{origin}{parsed.path or "/"}'
+        with self._lock:
+            self._decision_log.append({
+                'origin': origin,
+                'target': safe_target,
+                'allowed': allowed,
+                'reason': reason,
+                'crawl_delay_sec': delay_sec,
+            })
+            if len(self._decision_log) > 250:
+                self._decision_log.pop(0)
+
+    def get_compliance_log(self) -> list[dict[str, object]]:
+        with self._lock:
+            return list(self._decision_log)
+
+    def _load_policy(self, origin: str) -> tuple[RobotsPolicy, str]:
+        now = self._clock()
         with self._lock:
             cached = self._policies.get(origin)
-        if cached is not None:
-            return cached
+            if cached is not None and cached[1] > now:
+                return cached[0], cached[2]
 
         with self._get_origin_lock(origin):
+            now = self._clock()
             with self._lock:
                 cached = self._policies.get(origin)
-            if cached is not None:
-                return cached
+                if cached is not None and cached[1] > now:
+                    return cached[0], cached[2]
 
             robots_url = f'{origin}/robots.txt'
+            ttl_sec = self._cache_ttl_sec
+            reason = 'robots_parsed'
             try:
                 resp = self._fetcher(robots_url, 6)
                 if 200 <= resp.status < 300:
-                    text = resp.body.decode('utf-8', errors='replace')
+                    text = resp.body[:MAX_ROBOTS_BYTES].decode('utf-8', errors='replace')
                     policy = RobotsPolicy.parse(text)
-                elif resp.status in (401, 403):
-                    # Treat forbidden robots.txt conservatively as disallow-all
-                    policy = RobotsPolicy(disallow_all=True)
-                else:
+                    reason = 'robots_2xx_parsed'
+                elif resp.status in (404, 410):
+                    # Per RFC 9309 Section 2.3.1.4: HTTP 404/410 indicates no robots.txt restrictions exist
                     policy = RobotsPolicy(allow_all=True)
-            except ValueError:
-                # Propagate SSRF rejections or invalid URLs conservatively as disallow
+                    reason = f'robots_{resp.status}_absent'
+                else:
+                    # RFC 9309 & security policy: fail-closed on 401/403/429/5xx/unresolved-3xx
+                    policy = RobotsPolicy(disallow_all=True)
+                    ttl_sec = self._fail_closed_ttl_sec
+                    reason = f'robots_fail_closed_http_{resp.status}'
+            except ValueError as err:
+                # SSRF block, invalid redirect, or too many redirects -> fail-closed
                 policy = RobotsPolicy(disallow_all=True)
-            except Exception:
-                policy = RobotsPolicy(allow_all=True)
+                ttl_sec = self._fail_closed_ttl_sec
+                reason = f'robots_fail_closed:{str(err)[:64]}'
+            except Exception as exc:
+                # Server/network/timeout failure -> conservative fail-closed policy
+                policy = RobotsPolicy(disallow_all=True)
+                ttl_sec = self._fail_closed_ttl_sec
+                reason = f'robots_fail_closed:{type(exc).__name__}'
 
+            expires_at = self._clock() + ttl_sec
             with self._lock:
-                self._policies[origin] = policy
-            return policy
+                self._policies[origin] = (policy, expires_at, reason)
+            return policy, reason
 
     def can_fetch(self, url: str) -> tuple[bool, float]:
         """Return (allowed, recommended_delay_seconds)."""
-        parsed = urlparse(url)
-        origin = f'{parsed.scheme}://{parsed.netloc}'
-        policy = self._load_policy(origin)
-        allowed = policy.can_fetch(USER_AGENT, url)
+        origin = self._canonical_origin(url)
+        policy, load_reason = self._load_policy(origin)
+        allowed = bool(policy.can_fetch(USER_AGENT, url))
         delay = policy.crawl_delay(USER_AGENT)
-        return bool(allowed), float(delay) if delay is not None else 0.0
+        delay_sec = float(delay) if delay is not None else 0.0
+        decision_reason = load_reason if policy.disallow_all else ('robots_allowed' if allowed else 'robots_disallow')
+        self._record_decision(origin, url, allowed, decision_reason, delay_sec)
+        return allowed, delay_sec
 
     def wait_for_rate_limit(self, host: str, min_delay_ms: int, robots_delay_sec: float = 0.0) -> None:
         required_sec = max(min_delay_ms / 1000.0, robots_delay_sec, 0.05)
         with self._get_host_lock(host):
             last_ts = self._last_request_at.get(host)
             if last_ts is not None:
-                elapsed = time.monotonic() - last_ts
+                elapsed = self._clock() - last_ts
                 if elapsed < required_sec:
                     time.sleep(required_sec - elapsed)
-            self._last_request_at[host] = time.monotonic()
+            self._last_request_at[host] = self._clock()
+
 

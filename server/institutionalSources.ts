@@ -1,4 +1,5 @@
 import { SmartTtlCache } from './cache.js';
+import { safeServerFetch } from './robotsCompliance.js';
 import {
   extractDomain,
   inferSourceCategoryHint,
@@ -209,32 +210,29 @@ export function planInstitutionalRouting(
 async function safeFetch(
   url: string,
   timeoutMs = 7000
-): Promise<{ response: Response | null; status: InstitutionalAvailability; httpStatus?: number }> {
+): Promise<{ bodyText: string | null; status: InstitutionalAvailability; httpStatus?: number }> {
   if (!isValidPublicHttpUrl(url)) {
-    return { response: null, status: 'unavailable' };
+    return { bodyText: null, status: 'unavailable' };
   }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      headers: { 'User-Agent': USER_AGENT },
-      signal: controller.signal,
-    });
-    if (res.status === 429) {
-      return { response: null, status: 'rate_limited', httpStatus: 429 };
-    }
-    if (res.status === 401 || res.status === 403) {
-      return { response: null, status: 'auth_error', httpStatus: res.status };
-    }
-    if (!res.ok) {
-      return { response: null, status: 'unavailable', httpStatus: res.status };
-    }
-    return { response: res, status: 'ok', httpStatus: res.status };
-  } catch {
-    return { response: null, status: 'unavailable' };
-  } finally {
-    clearTimeout(timer);
+  const res = await safeServerFetch(url, {
+    timeoutMs,
+    maxBytes: 2 * 1024 * 1024,
+    enforceRobots: true,
+    headers: { 'User-Agent': USER_AGENT },
+  });
+  if (res.blockedReason) {
+    return { bodyText: null, status: 'unavailable', httpStatus: res.status || undefined };
   }
+  if (res.status === 429) {
+    return { bodyText: null, status: 'rate_limited', httpStatus: 429 };
+  }
+  if (res.status === 401 || res.status === 403) {
+    return { bodyText: null, status: 'auth_error', httpStatus: res.status };
+  }
+  if (!res.ok) {
+    return { bodyText: null, status: 'unavailable', httpStatus: res.status };
+  }
+  return { bodyText: res.bodyText, status: 'ok', httpStatus: res.status };
 }
 
 function decodeXmlEntities(text: string): string {
@@ -270,8 +268,8 @@ export async function fetchWorldBankDocuments(
     qterm
   )}&rows=5&fl=id,display_title,docdt,url,abstracts,docty,count`;
 
-  const { response, status } = await safeFetch(url, 7500);
-  if (!response) {
+  const { bodyText, status } = await safeFetch(url, 7500);
+  if (bodyText === null) {
     return {
       candidates: [],
       status: {
@@ -284,7 +282,7 @@ export async function fetchWorldBankDocuments(
   }
 
   try {
-    const json = (await response.json()) as {
+    const json = JSON.parse(bodyText) as {
       documents?: Record<
         string,
         {
@@ -369,8 +367,8 @@ export async function fetchWorldBankIndicator(
     iso3
   )}/indicator/${encodeURIComponent(indicatorCode)}?format=json&per_page=8`;
 
-  const { response, status } = await safeFetch(url, 9500);
-  if (!response) {
+  const { bodyText, status } = await safeFetch(url, 9500);
+  if (bodyText === null) {
     return {
       candidates: [],
       status: {
@@ -383,7 +381,7 @@ export async function fetchWorldBankIndicator(
   }
 
   try {
-    const json = (await response.json()) as [
+    const json = JSON.parse(bodyText) as [
       unknown,
       Array<{
         indicator?: { id?: string; value?: string };
@@ -466,11 +464,13 @@ export async function fetchPubMedArticles(query: string): Promise<InstitutionalF
   if (cached) return cached;
 
   const contactEmail = process.env.NCBI_CONTACT_EMAIL?.trim();
-  const minGapMs = 380;
+  const ncbiApiKey = process.env.NCBI_API_KEY?.trim();
+  const minGapMs = ncbiApiKey ? 120 : 380;
 
   const extraParams = [
     'tool=VERIQ',
     contactEmail ? `email=${encodeURIComponent(contactEmail)}` : '',
+    ncbiApiKey ? `api_key=${encodeURIComponent(ncbiApiKey)}` : '',
   ]
     .filter(Boolean)
     .join('&');
@@ -480,7 +480,7 @@ export async function fetchPubMedArticles(query: string): Promise<InstitutionalF
   )}&retmax=5&sort=relevance&retmode=json&${extraParams}`;
 
   const searchRes = await ncbiQueue.enqueue(minGapMs, () => safeFetch(esearchUrl, 6500));
-  if (!searchRes.response) {
+  if (searchRes.bodyText === null) {
     return {
       candidates: [],
       status: {
@@ -494,7 +494,7 @@ export async function fetchPubMedArticles(query: string): Promise<InstitutionalF
 
   let pmids: string[] = [];
   try {
-    const searchJson = (await searchRes.response.json()) as {
+    const searchJson = JSON.parse(searchRes.bodyText) as {
       esearchresult?: { idlist?: string[] };
     };
     pmids = (searchJson.esearchresult?.idlist ?? []).filter((id) => /^\d+$/.test(id));
@@ -522,7 +522,7 @@ export async function fetchPubMedArticles(query: string): Promise<InstitutionalF
   )}&retmode=xml&${extraParams}`;
 
   const fetchRes = await ncbiQueue.enqueue(minGapMs, () => safeFetch(efetchUrl, 7500));
-  if (!fetchRes.response) {
+  if (fetchRes.bodyText === null) {
     return {
       candidates: [],
       status: {
@@ -535,7 +535,7 @@ export async function fetchPubMedArticles(query: string): Promise<InstitutionalF
   }
 
   try {
-    const xml = await fetchRes.response.text();
+    const xml = fetchRes.bodyText;
     const articleBlocks = xml.match(/<PubmedArticle>[\s\S]*?<\/PubmedArticle>/g) ?? [];
     const candidates: RawRetrievedCandidate[] = [];
 
@@ -550,6 +550,22 @@ export async function fetchPubMedArticles(query: string): Promise<InstitutionalF
       );
       const pubYear = block.match(/<PubDate>[\s\S]*?<Year>(\d{4})<\/Year>/)?.[1] ?? null;
       const doi = block.match(/<ArticleId IdType="doi">([^<]+)<\/ArticleId>/i)?.[1]?.trim() ?? null;
+      const pubTypes = Array.from(
+        block.matchAll(/<PublicationType[^>]*>([\s\S]*?)<\/PublicationType>/g)
+      )
+        .map((m) => decodeXmlEntities(m[1]))
+        .filter(Boolean);
+      const authors = Array.from(
+        block.matchAll(/<Author[^>]*>([\s\S]*?)<\/Author>/g)
+      )
+        .map((m) => {
+          const fore = decodeXmlEntities(m[1].match(/<ForeName>([\s\S]*?)<\/ForeName>/)?.[1] ?? '');
+          const last = decodeXmlEntities(m[1].match(/<LastName>([\s\S]*?)<\/LastName>/)?.[1] ?? '');
+          const coll = decodeXmlEntities(m[1].match(/<CollectiveName>([\s\S]*?)<\/CollectiveName>/)?.[1] ?? '');
+          return [fore, last].filter(Boolean).join(' ').trim() || coll;
+        })
+        .filter(Boolean)
+        .slice(0, 8);
 
       const abstractParts = Array.from(
         block.matchAll(/<AbstractText[^>]*>([\s\S]*?)<\/AbstractText>/g)
@@ -563,6 +579,8 @@ export async function fetchPubMedArticles(query: string): Promise<InstitutionalF
         id: '',
         channel: 'PubMed',
         doi,
+        ...(authors.length > 0 ? { authors } : {}),
+        ...(pubTypes.length > 0 ? { publicationType: pubTypes.join(', '), workType: pubTypes[0] } : {}),
         hasAbstract: abstractText.length >= 60,
         originalTitle: title,
         url,
@@ -613,8 +631,8 @@ export async function fetchDoajArticles(query: string): Promise<InstitutionalFet
   if (cached) return cached;
 
   const url = `https://doaj.org/api/search/articles/${encodeURIComponent(query)}?pageSize=5`;
-  const { response, status } = await safeFetch(url, 6500);
-  if (!response) {
+  const { bodyText, status } = await safeFetch(url, 6500);
+  if (bodyText === null) {
     return {
       candidates: [],
       status: {
@@ -627,7 +645,7 @@ export async function fetchDoajArticles(query: string): Promise<InstitutionalFet
   }
 
   try {
-    const json = (await response.json()) as {
+    const json = JSON.parse(bodyText) as {
       results?: Array<{
         id?: string;
         bibjson?: {
@@ -719,8 +737,8 @@ async function fetchScopedInstitutionalRss(
     rssQuery
   )}&hl=en-US&gl=BD&ceid=BD:en`;
 
-  const { response, status } = await safeFetch(url, 5500);
-  if (!response) {
+  const { bodyText, status } = await safeFetch(url, 5500);
+  if (bodyText === null) {
     return {
       candidates: [],
       status: {
@@ -733,7 +751,7 @@ async function fetchScopedInstitutionalRss(
   }
 
   try {
-    const xml = await response.text();
+    const xml = bodyText;
     const itemMatches = xml.match(/<item>[\s\S]*?<\/item>/g) ?? [];
     const candidates: RawRetrievedCandidate[] = [];
 
