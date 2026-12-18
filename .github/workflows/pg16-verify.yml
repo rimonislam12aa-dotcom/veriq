@@ -119,7 +119,7 @@ jobs:
           PG_UID="$(docker run --rm --entrypoint id postgres:16-alpine -u postgres)"
           PG_GID="$(docker run --rm --entrypoint id postgres:16-alpine -g postgres)"
           sudo chown "${PG_UID}:${PG_GID}" "$TLS_DIR/server.key"
-          chmod 600 "$TLS_DIR/server.key"
+          sudo chmod 600 "$TLS_DIR/server.key"
           chmod 644 "$TLS_DIR/ca.crt" "$TLS_DIR/untrusted-ca.crt" "$TLS_DIR/server.crt"
           rm -f "$TLS_DIR/ca.key" "$TLS_DIR/untrusted-ca.key" "$TLS_DIR/server.csr" "$TLS_DIR/server_ext.cnf" "$TLS_DIR/ca.srl"
 
