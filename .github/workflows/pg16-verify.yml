@@ -37,7 +37,7 @@ jobs:
           cache: 'pip'
 
       - name: Install Node.js dependencies
-        run: npm npm install --legacy-peer-deps
+        run: npm install --legacy-peer-deps
 
       - name: Install Python dependencies
         run: |
