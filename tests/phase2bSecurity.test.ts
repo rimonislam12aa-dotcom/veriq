@@ -231,7 +231,7 @@ test('Security & Railway Deployment: CORS middleware supports cors package, Rail
     res.json({ ok: true });
   });
 
-  const server = http.createServer({allowloopback:true},(app);
+  const server = http.createServer({allowloopback:true},app);
   await new Promise<void>((resolve) => server.listen(0, resolve));
   const addr = server.address() as import('net').AddressInfo;
   const baseUrl = `http://127.0.0.1:${addr.port}`;
