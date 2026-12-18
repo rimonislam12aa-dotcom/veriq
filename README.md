@@ -153,6 +153,19 @@ npm run release:check -- --require-dist
 # 7. Production server start (after npm run build)
 npm start
 ```
+সংক্ষিপ্ত বিবরণ:
+VERIQ-এর Phase 2.3C হলো Database Governance, Historical Recovery, Evidence Reconciliation এবং Migration Readiness-সংক্রান্ত ডকুমেন্টেশন পর্যায়।
+এখানে অন্তর্ভুক্ত রয়েছে:
+Approved Database Design Specification
+Evidence & Gap Register
+Historical Recovery Report
+Missing Files Recovery Report
+Neon Database Reconciliation
+Migration History Audit
+Permission & Trigger Audit
+RPC ও Index Reference
+Rollback & Fail-safe Plan
+
 
 ### PostgreSQL 16 Schema & Security Verification
 - Offline SQL & role static checks run automatically in `tests/dbSchemaStatic.test.ts`.
