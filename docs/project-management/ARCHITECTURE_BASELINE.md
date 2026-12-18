@@ -2,7 +2,7 @@ VERIQ — ARCHITECTURE BASELINE
 Version: 1.0
 Baseline date: 2026-12-18
 Repository: rimonislam12aa-dotcom/veriq
-Baseline branch reviewed: main
+Baseline branch reviewed: project/governance-baseline-2026-12-18'
 1. Evidence Classification
 VERIFIED: Directly supported by inspected repository files.
 USER-REPORTED: Supplied by the Project Manager; not independently checked in this review.
