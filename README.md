@@ -5,7 +5,10 @@
 Instead of acting as an ungrounded chatbot, VERIQ separates **live multi-channel retrieval** from **structured analytical synthesis**, preserves original source titles and URLs verbatim, surfaces supporting and contradicting evidence side by side, flags snippet-only or syndicated news clusters, and guards against fabricated dates or unsupported certainty.
 
 ---
-
+##Strategic Brand Policy
+Strict Domain Whitelisting: Crawling outside the designated whitelist is strictly prohibited.
+AI Separation: AI is used solely for data analysis and content synthesis; it holds zero control over crawler routing or URL discovery.
+Automated Verification: Mandatory automated security filtering and robots dot text verification are executed prior to processing any URL
 ## Core Capabilities & Features
 
 - **Dual Modes (`Search` + `Investigate`)**:
