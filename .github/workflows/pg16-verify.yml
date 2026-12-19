@@ -1,4 +1,4 @@
-name: VERIQ PostgreSQL 16 Verification
+name: VERIQ PostgreSQL 18 Verification
 
 on:
   push:
@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   pg16-verify:
-    name: PostgreSQL 16 Migrations, Roles, Integration & TLS Verification
+    name: PostgreSQL 18 Migrations, Roles, Integration & TLS Verification
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -56,8 +56,8 @@ jobs:
           done
           if [ "$need_install" = true ]; then
             sudo apt-get update
-            if apt-cache show postgresql-client-16 >/dev/null 2>&1; then
-              sudo apt-get install -y --no-install-recommends postgresql-client-16
+            if apt-cache show postgresql-client-18>/dev/null 2>&1; then
+              sudo apt-get install -y --no-install-recommends postgresql-client-18.7
             else
               sudo apt-get install -y --no-install-recommends curl ca-certificates gnupg
               sudo install -d /usr/share/postgresql-common/pgdg
@@ -75,7 +75,7 @@ jobs:
           pg_restore --version
           pg_isready --version
 
-      - name: Start isolated PostgreSQL 16 TLS container & execute full verification
+      - name: Start isolated PostgreSQL 18TLS container & execute full verification
         run: |
           set -euo pipefail
           BOOTSTRAP_USER="veriq_bootstrap"
@@ -179,19 +179,19 @@ jobs:
             echo "ERROR: Bootstrap credential leaked into PostgreSQL container logs!" >&2
             exit 1
           fi
-          if docker logs veriq-pg16-ci 2>&1 | grep -Fq 'VeriqPg!'; then
+          if docker logs veriq-pg18-ci 2>&1 | grep -Fq 'VeriqPg!'; then
             echo "ERROR: Temporary verification role password leaked into PostgreSQL container logs!" >&2
             exit 1
           fi
-          if docker logs veriq-pg16-ci 2>&1 | grep -Fq 'PRIVATE KEY'; then
+          if docker logs veriq-pg18-ci 2>&1 | grep -Fq 'PRIVATE KEY'; then
             echo "ERROR: Ephemeral private key leaked into PostgreSQL container logs!" >&2
             exit 1
           fi
           exit "$VERIFY_RC"
 
-      - name: Cleanup isolated PostgreSQL 16 container & temp TLS artifacts
+      - name: Cleanup isolated PostgreSQL 18 container & temp TLS artifacts
         if: always()
         run: |
-          docker rm -f -v veriq-pg16-ci >/dev/null 2>&1 || true
-          sudo rm -rf "${RUNNER_TEMP}/veriq-pg16-tls"
+          docker rm -f -v veriq-pg18-ci >/dev/null 2>&1 || true
+          sudo rm -rf "${RUNNER_TEMP}/veriq-pg18-tls"
           rm -f /tmp/veriq_*.dump
