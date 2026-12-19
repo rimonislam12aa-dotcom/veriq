@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: pg16-verify-${{ github.ref }}
+  group: pg18-verify-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -27,7 +27,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: 'npm'
 
       - name: Setup Python
@@ -37,27 +37,31 @@ jobs:
           cache: 'pip'
 
       - name: Install Node.js dependencies
-        run: npm install --legacy-peer-deps
+        run: npm ci
 
       - name: Install Python dependencies
         run: |
           python3 -m pip install --upgrade pip
           pip install psycopg[binary] psycopg-pool
 
-      - name: Ensure PostgreSQL 16 client utilities (psql, pg_dump, pg_restore, pg_isready)
+      - name: Ensure PostgreSQL 18 client utilities (psql, pg_dump, pg_restore, pg_isready)
         run: |
+          set -euo pipefail
+          if [ -d /usr/lib/postgresql/18/bin ]; then
+            export PATH="/usr/lib/postgresql/18/bin:$PATH"
+          fi
           need_install=false
           for cmd in psql pg_dump pg_restore pg_isready; do
             if ! command -v "$cmd" >/dev/null 2>&1; then
               need_install=true
-            elif ! "$cmd" --version | grep -qE '\b18.7\.'; then
+            elif ! "$cmd" --version | grep -qE '\b18\.'; then
               need_install=true
             fi
           done
           if [ "$need_install" = true ]; then
             sudo apt-get update
-            if apt-cache show postgresql-client-18>/dev/null 2>&1; then
-              sudo apt-get install -y --no-install-recommends postgresql-client-18.7
+            if apt-cache show postgresql-client-18 >/dev/null 2>&1; then
+              sudo apt-get install -y --no-install-recommends postgresql-client-18
             else
               sudo apt-get install -y --no-install-recommends curl ca-certificates gnupg
               sudo install -d /usr/share/postgresql-common/pgdg
@@ -67,23 +71,32 @@ jobs:
               echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
                 | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
               sudo apt-get update
-              sudo apt-get install -y --no-install-recommends postgresql-client
+              sudo apt-get install -y --no-install-recommends postgresql-client-18
             fi
           fi
-          psql --version
-          pg_dump --version
-          pg_restore --version
-          pg_isready --version
+          if [ -d /usr/lib/postgresql/18/bin ]; then
+            echo "/usr/lib/postgresql/18/bin" >> "$GITHUB_PATH"
+            export PATH="/usr/lib/postgresql/18/bin:$PATH"
+          fi
+          for cmd in psql pg_dump pg_restore pg_isready; do
+            "$cmd" --version
+            if ! "$cmd" --version | grep -qE '\b18\.'; then
+              echo "ERROR: $cmd must be PostgreSQL major version 18." >&2
+              exit 1
+            fi
+          done
 
-      - name: Start isolated PostgreSQL 18TLS container & execute full verification
+      - name: Start isolated PostgreSQL 18 TLS container & execute full verification
         run: |
           set -euo pipefail
+          PG_IMAGE="postgres:18.7-alpine"
+          PG_CONTAINER="veriq-pg18-ci"
           BOOTSTRAP_USER="veriq_bootstrap"
           BOOTSTRAP_DB="veriq_ci_test"
           BOOTSTRAP_PASS="$(openssl rand -hex 24)"
           printf '::add-mask::%s\n' "$BOOTSTRAP_PASS"
 
-          TLS_DIR="${RUNNER_TEMP}/veriq-pg16-tls"
+          TLS_DIR="${RUNNER_TEMP}/veriq-pg18-tls"
           sudo rm -rf "$TLS_DIR"
           mkdir -p "$TLS_DIR"
           chmod 755 "$TLS_DIR"
@@ -116,8 +129,8 @@ jobs:
             -out "$TLS_DIR/server.crt" -days 2 \
             -extfile "$TLS_DIR/server_ext.cnf" >/dev/null 2>&1
 
-          PG_UID="$(docker run --rm --entrypoint id postgres:18.7-alpine -u postgres)"
-          PG_GID="$(docker run --rm --entrypoint id postgres:18.7-alpine -g postgres)"
+          PG_UID="$(docker run --rm --entrypoint id "$PG_IMAGE" -u postgres)"
+          PG_GID="$(docker run --rm --entrypoint id "$PG_IMAGE" -g postgres)"
           sudo chown "${PG_UID}:${PG_GID}" "$TLS_DIR/server.key"
           sudo chmod 600 "$TLS_DIR/server.key"
           chmod 644 "$TLS_DIR/ca.crt" "$TLS_DIR/untrusted-ca.crt" "$TLS_DIR/server.crt"
@@ -134,9 +147,9 @@ jobs:
             printf 'POSTGRES_INITDB_ARGS=--encoding=UTF8 --locale=C.UTF-8 --auth-host=scram-sha-256 --auth-local=scram-sha-256\n'
           } > "$ENV_FILE"
 
-          docker rm -f -v veriq-pg16-ci >/dev/null 2>&1 || true
+          docker rm -f -v "$PG_CONTAINER" >/dev/null 2>&1 || true
           docker run -d \
-            --name veriq-pg16-ci \
+            --name "$PG_CONTAINER" \
             -p 127.0.0.1:5432:5432 \
             --env-file "$ENV_FILE" \
             -v "$TLS_DIR:/etc/postgresql/tls:ro" \
@@ -144,7 +157,7 @@ jobs:
             --health-interval=5s \
             --health-timeout=5s \
             --health-retries=12 \
-            postgres:18.7-alpine \
+            "$PG_IMAGE" \
             -c ssl=on \
             -c ssl_cert_file=/etc/postgresql/tls/server.crt \
             -c ssl_key_file=/etc/postgresql/tls/server.key \
@@ -154,13 +167,13 @@ jobs:
           rm -f "$ENV_FILE"
 
           for i in $(seq 1 30); do
-            STATUS="$(docker inspect -f '{{.State.Health.Status}}' veriq-pg16-ci 2>/dev/null || echo 'starting')"
+            STATUS="$(docker inspect -f '{{.State.Health.Status}}' "$PG_CONTAINER" 2>/dev/null || echo 'starting')"
             if [ "$STATUS" = "healthy" ]; then
               break
             fi
             sleep 2
           done
-          [ "$(docker inspect -f '{{.State.Health.Status}}' veriq-pg16-ci)" = "healthy" ]
+          [ "$(docker inspect -f '{{.State.Health.Status}}' "$PG_CONTAINER")" = "healthy" ]
           pg_isready -h 127.0.0.1 -p 5432 -U "$BOOTSTRAP_USER" -d "$BOOTSTRAP_DB"
 
           set +e
@@ -171,19 +184,19 @@ jobs:
           PGSSLMODE="disable" \
           VERIQ_PG_SSL_CA_FILE="$TLS_DIR/ca.crt" \
           VERIQ_PG_SSL_UNTRUSTED_CA_FILE="$TLS_DIR/untrusted-ca.crt" \
-          bash scripts/verify-pg16.sh --import tsx
+          bash scripts/verify-pg16.sh --mode ci
           VERIFY_RC=$?
           set -e
 
-          if docker logs veriq-pg16-ci 2>&1 | grep -Fq "$BOOTSTRAP_PASS"; then
+          if docker logs "$PG_CONTAINER" 2>&1 | grep -Fq "$BOOTSTRAP_PASS"; then
             echo "ERROR: Bootstrap credential leaked into PostgreSQL container logs!" >&2
             exit 1
           fi
-          if docker logs veriq-pg18-ci 2>&1 | grep -Fq 'VeriqPg!'; then
+          if docker logs "$PG_CONTAINER" 2>&1 | grep -Fq 'VeriqPg!'; then
             echo "ERROR: Temporary verification role password leaked into PostgreSQL container logs!" >&2
             exit 1
           fi
-          if docker logs veriq-pg18-ci 2>&1 | grep -Fq 'PRIVATE KEY'; then
+          if docker logs "$PG_CONTAINER" 2>&1 | grep -Fq 'PRIVATE KEY'; then
             echo "ERROR: Ephemeral private key leaked into PostgreSQL container logs!" >&2
             exit 1
           fi

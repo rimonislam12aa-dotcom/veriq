@@ -240,20 +240,26 @@ test('.env.example does not require Phase 1 crawler or PostgreSQL env vars and k
   }
 });
 
-test('GitHub Actions workflows, .gitignore, and PG16 verification script enforce least privilege and secret hygiene', () => {
+test('GitHub Actions workflows, .gitignore, and PG18 verification script enforce least privilege and secret hygiene', () => {
   const pgWorkflow = readRepoFile('.github/workflows/pg16-verify.yml');
   assert.match(pgWorkflow, /permissions:\s*[\r\n]+\s*contents:\s*read/);
   assert.match(pgWorkflow, /\bpush:/);
   assert.match(pgWorkflow, /\bworkflow_dispatch:/);
   assert.match(pgWorkflow, /\bpull_request:/);
   assert.doesNotMatch(pgWorkflow, /\bpull_request_target:/);
-  assert.match(pgWorkflow, /postgres:16-alpine/);
+  assert.match(pgWorkflow, /node-version:\s*'22'/);
+  assert.match(pgWorkflow, /postgres:18(?:\.\d+)?-alpine/);
+  assert.doesNotMatch(pgWorkflow, /postgres:16-alpine/);
   assert.match(pgWorkflow, /127\.0\.0\.1:5432:5432/);
   assert.match(pgWorkflow, /scram-sha-256/);
   assert.match(pgWorkflow, /::add-mask::/);
   assert.match(pgWorkflow, /if:\s*always\(\)/);
   assert.match(pgWorkflow, /pip install psycopg\[binary\] psycopg-pool/);
-  assert.match(pgWorkflow, /postgresql-client-16/);
+  assert.match(pgWorkflow, /postgresql-client-18\b/);
+  assert.doesNotMatch(pgWorkflow, /postgresql-client-18\.7|postgresql-client-18>/);
+  assert.match(pgWorkflow, /veriq-pg18-ci/);
+  assert.match(pgWorkflow, /veriq-pg18-tls/);
+  assert.doesNotMatch(pgWorkflow, /veriq-pg16-ci|veriq-pg16-tls|--import tsx/);
   assert.match(pgWorkflow, /pg_isready/);
   assert.match(pgWorkflow, /-c ssl=on/);
   assert.match(pgWorkflow, /VERIQ_PG_SSL_CA_FILE/);
@@ -269,6 +275,7 @@ test('GitHub Actions workflows, .gitignore, and PG16 verification script enforce
 
   const ciWorkflow = readRepoFile('.github/workflows/ci.yml');
   assert.match(ciWorkflow, /permissions:\s*[\r\n]+\s*contents:\s*read/);
+  assert.match(ciWorkflow, /node-version:\s*'22'/);
   assert.match(ciWorkflow, /tests\/dbSchemaStatic\.test\.ts/);
   assert.match(ciWorkflow, /tests\/crawlerPhase2Api\.test\.ts/);
   assert.match(ciWorkflow, /tests\/crawler_phase1_test\.py/);
@@ -277,6 +284,7 @@ test('GitHub Actions workflows, .gitignore, and PG16 verification script enforce
   assert.match(ciWorkflow, /npm run build/);
 
   const pagesWorkflow = readRepoFile('.github/workflows/deploy-pages.yml');
+  assert.match(pagesWorkflow, /node-version:\s*'22'/);
   assert.doesNotMatch(pagesWorkflow, /^\s*push:/m);
   assert.match(pagesWorkflow, /github\.event\.repository\.visibility == 'public'\s*&&\s*vars\.ENABLE_GITHUB_PAGES == 'true'/);
 
@@ -290,6 +298,9 @@ test('GitHub Actions workflows, .gitignore, and PG16 verification script enforce
   assert.doesNotMatch(verifyScript, /set\s+-x/);
   assert.match(verifyScript, /--mode/);
   assert.match(verifyScript, /refuses non-loopback PGHOST/);
+  assert.match(verifyScript, /\\b18\\\./);
+  assert.match(verifyScript, /180000/);
+  assert.match(verifyScript, /190000/);
   assert.match(verifyScript, /provision_all_roles\.sql/);
   assert.match(verifyScript, /hash-pg-scram\.ts/);
   assert.match(verifyScript, /RETURNING id/);

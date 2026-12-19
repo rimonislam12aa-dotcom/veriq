@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# VERIQ PostgreSQL 16 Live Verification Runner (CI Mode & Local Mode)
+# VERIQ PostgreSQL 18 Live Verification Runner (CI Mode & Local Mode)
 # Never run against production databases. Enforces loopback-only PGHOST and disposable test DBs.
+# Note: Filename and VERIQ_PG16_* environment variables are retained for backward compatibility.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -31,7 +32,7 @@ Usage: bash scripts/verify-pg16.sh [--mode ci|local | --ci | --local]
 
 Modes:
   ci     GitHub Actions / CI verification mode (requires TLS CA files for live TLS handshake tests).
-  local  Local disposable PostgreSQL 16 verification mode (requires explicit PGUSER and PGPASSWORD
+  local  Local disposable PostgreSQL 18 verification mode (requires explicit PGUSER and PGPASSWORD
          for a local loopback test instance; never connects to remote or production databases).
 EOF
       exit 0
@@ -160,28 +161,28 @@ if ! npx --no-install tsx --version >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "=== 1. PostgreSQL 16 Client, Server & psql \\getenv Checks ==="
+echo "=== 1. PostgreSQL 18 Client, Server & psql \\getenv Checks ==="
 for bin in psql pg_dump pg_restore; do
   if ! command -v "$bin" >/dev/null 2>&1; then
-    echo "FAIL: Required PostgreSQL 16 client binary '$bin' not found." >&2
+    echo "FAIL: Required PostgreSQL 18 client binary '$bin' not found." >&2
     exit 1
   fi
-  if ! "$bin" --version | grep -qE '\b16\.'; then
-    echo "FAIL: $bin must be PostgreSQL 16 (found: $("$bin" --version))" >&2
+  if ! "$bin" --version | grep -qE '\b18\.'; then
+    echo "FAIL: $bin must be PostgreSQL 18 (found: $("$bin" --version))" >&2
     exit 1
   fi
 done
 
 SERVER_VER_NUM="$(pg_super -d postgres -tAc "SELECT current_setting('server_version_num')::int;")"
-if [ "$SERVER_VER_NUM" -lt 160000 ] || [ "$SERVER_VER_NUM" -ge 170000 ]; then
-  echo "FAIL: PostgreSQL server_version_num ($SERVER_VER_NUM) is not PostgreSQL 16" >&2
+if [ "$SERVER_VER_NUM" -lt 180000 ] || [ "$SERVER_VER_NUM" -ge 190000 ]; then
+  echo "FAIL: PostgreSQL server_version_num ($SERVER_VER_NUM) is not PostgreSQL 18" >&2
   exit 1
 fi
 PASS_ENC="$(pg_super -d postgres -tAc "SHOW password_encryption;")"
 [ "$PASS_ENC" = "scram-sha-256" ]
 
-GETENV_OUT="$(printf "\\getenv g VERIQ_GETENV_PROBE\nSELECT :'g';\n" | VERIQ_GETENV_PROBE="pg16_ok" pg_super -d postgres -tA | tr -d '[:space:]')"
-[ "$GETENV_OUT" = "pg16_ok" ]
+GETENV_OUT="$(printf "\\getenv g VERIQ_GETENV_PROBE\nSELECT :'g';\n" | VERIQ_GETENV_PROBE="pg18_ok" pg_super -d postgres -tA | tr -d '[:space:]')"
+[ "$GETENV_OUT" = "pg18_ok" ]
 
 if [ -n "${VERIQ_PG_SSL_CA_FILE:-}" ] && [ -f "${VERIQ_PG_SSL_CA_FILE:-}" ]; then
   SSL_USED_PSQL="$(PGSSLMODE=verify-full PGSSLROOTCERT="$VERIQ_PG_SSL_CA_FILE" psql -X -v ON_ERROR_STOP=1 -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d postgres -tAc "SELECT ssl_is_used()::text;")"
@@ -189,9 +190,9 @@ if [ -n "${VERIQ_PG_SSL_CA_FILE:-}" ] && [ -f "${VERIQ_PG_SSL_CA_FILE:-}" ]; the
     echo "FAIL: Expected ssl_is_used() = true for verified TLS psql connection (got: $SSL_USED_PSQL)" >&2
     exit 1
   fi
-  echo "PASS: PG16 client/server (${SERVER_VER_NUM}), password_encryption=${PASS_ENC}, psql TLS verify-full verified"
+  echo "PASS: PG18 client/server (${SERVER_VER_NUM}), password_encryption=${PASS_ENC}, psql TLS verify-full verified"
 else
-  echo "PASS: PG16 client/server (${SERVER_VER_NUM}), password_encryption=${PASS_ENC}, psql \\getenv verified"
+  echo "PASS: PG18 client/server (${SERVER_VER_NUM}), password_encryption=${PASS_ENC}, psql \\getenv verified"
 fi
 
 echo "=== 2. Disposable Credentials & SCRAM-SHA-256 Verifiers ==="
@@ -801,7 +802,7 @@ RESTORED_MIGS="$(pg_super -d veriq_verify_restored -tAc "SELECT count(*) FROM pu
 [ "$RESTORED_DOCS" = "$SRC_DOCS" ] && [ "$RESTORED_MIGS" = "5" ]
 echo "PASS: Backup, archive TOC validation, and full disposable restore (${RESTORED_DOCS} docs) verified"
 
-echo "=== 10. Real Python & Node.js PostgreSQL 16 Integration Tests (with TLS Handshake) ==="
+echo "=== 10. Real Python & Node.js PostgreSQL 18 Integration Tests (with TLS Handshake) ==="
 pg_super -d postgres -c "DROP DATABASE IF EXISTS veriq_verify_integration WITH (FORCE);"
 pg_super -d postgres -c "CREATE DATABASE veriq_verify_integration ENCODING 'UTF8' TEMPLATE template0;"
 for mig in "${MIGRATION_FILES[@]}"; do
@@ -853,24 +854,24 @@ else
   echo "INFO [local]: Real PostgreSQL TLS handshake check skipped (set VERIQ_PG_SSL_CA_FILE to enable live TLS verification)."
 fi
 
-echo "--- Running Python live PostgreSQL 16 integration suite ---"
+echo "--- Running Python live PostgreSQL 18 integration suite ---"
 "$PYTHON_BIN" -m unittest tests/postgres_live_integration_test.py -v 2>&1 | tee "$WORK_DIR/py_live.out"
 if grep -qE 'skipped=' "$WORK_DIR/py_live.out"; then
-  echo "FAIL: Live Python PostgreSQL 16 tests unexpectedly skipped!" >&2
+  echo "FAIL: Live Python PostgreSQL 18 tests unexpectedly skipped!" >&2
   exit 1
 fi
-echo "PASS: Real Python PostgreSQL 16 integration tests passed"
+echo "PASS: Real Python PostgreSQL 18 integration tests passed"
 
-echo "--- Running Node.js live PostgreSQL 16 & TLS handshake suite ---"
+echo "--- Running Node.js live PostgreSQL 18 & TLS handshake suite ---"
 npx --no-install tsx --test tests/postgresLiveIntegration.test.ts 2>&1 | tee "$WORK_DIR/node_live.out"
 if grep -qE '# skipped [1-9]' "$WORK_DIR/node_live.out"; then
-  echo "FAIL: Live Node.js PostgreSQL 16 tests unexpectedly skipped!" >&2
+  echo "FAIL: Live Node.js PostgreSQL 18 tests unexpectedly skipped!" >&2
   exit 1
 fi
 if [ "$VERIQ_PG16_TLS_MODE" = "required" ]; then
-  echo "PASS: Real Node.js PostgreSQL 16 & TLS handshake tests passed"
+  echo "PASS: Real Node.js PostgreSQL 18 & TLS handshake tests passed"
 else
-  echo "PASS: Real Node.js PostgreSQL 16 integration tests passed (local non-TLS mode)"
+  echo "PASS: Real Node.js PostgreSQL 18 integration tests passed (local non-TLS mode)"
 fi
 
 echo "ALL_PG16_VERIFICATION_CHECKS_PASSED"
