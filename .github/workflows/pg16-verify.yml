@@ -171,7 +171,7 @@ jobs:
           PGSSLMODE="disable" \
           VERIQ_PG_SSL_CA_FILE="$TLS_DIR/ca.crt" \
           VERIQ_PG_SSL_UNTRUSTED_CA_FILE="$TLS_DIR/untrusted-ca.crt" \
-          bash scripts/verify-pg16.sh --mode ci
+          bash scripts/verify-pg16.sh --import tsx
           VERIFY_RC=$?
           set -e
 
