@@ -67,7 +67,7 @@ jobs:
               echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
                 | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
               sudo apt-get update
-              sudo apt-get install -y --no-install-recommends postgresql-client-18
+              sudo apt-get install -y --no-install-recommends postgresql-client
             fi
           fi
           psql --version
