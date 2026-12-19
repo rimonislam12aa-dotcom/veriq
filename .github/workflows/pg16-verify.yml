@@ -50,7 +50,7 @@ jobs:
           for cmd in psql pg_dump pg_restore pg_isready; do
             if ! command -v "$cmd" >/dev/null 2>&1; then
               need_install=true
-            elif ! "$cmd" --version | grep -qE '\b16\.'; then
+            elif ! "$cmd" --version | grep -qE '\b18.7\.'; then
               need_install=true
             fi
           done
@@ -67,7 +67,7 @@ jobs:
               echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
                 | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
               sudo apt-get update
-              sudo apt-get install -y --no-install-recommends postgresql-client-16
+              sudo apt-get install -y --no-install-recommends postgresql-client-18.7
             fi
           fi
           psql --version
@@ -116,8 +116,8 @@ jobs:
             -out "$TLS_DIR/server.crt" -days 2 \
             -extfile "$TLS_DIR/server_ext.cnf" >/dev/null 2>&1
 
-          PG_UID="$(docker run --rm --entrypoint id postgres:16-alpine -u postgres)"
-          PG_GID="$(docker run --rm --entrypoint id postgres:16-alpine -g postgres)"
+          PG_UID="$(docker run --rm --entrypoint id postgres:18.7-alpine -u postgres)"
+          PG_GID="$(docker run --rm --entrypoint id postgres:18.7-alpine -g postgres)"
           sudo chown "${PG_UID}:${PG_GID}" "$TLS_DIR/server.key"
           sudo chmod 600 "$TLS_DIR/server.key"
           chmod 644 "$TLS_DIR/ca.crt" "$TLS_DIR/untrusted-ca.crt" "$TLS_DIR/server.crt"
@@ -144,7 +144,7 @@ jobs:
             --health-interval=5s \
             --health-timeout=5s \
             --health-retries=12 \
-            postgres:16-alpine \
+            postgres:18.7-alpine \
             -c ssl=on \
             -c ssl_cert_file=/etc/postgresql/tls/server.crt \
             -c ssl_key_file=/etc/postgresql/tls/server.key \
